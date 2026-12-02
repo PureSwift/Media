@@ -5,24 +5,25 @@ import PixelBuffers
 import VideoCodec
 
 /// A second of video in a Matroska file of its own: 30 pictures a second,
-/// 64 by 32, each a flat gray whose luma is eight times its number.
+/// 64 by 32 unless told, each a flat gray whose luma is eight times its
+/// number. MPEG-4 unless told; it throws for a codec with no encoder here.
 final class Movie {
 
     let url: URL
 
     private let directory: URL
 
-    init() throws {
+    init(codec: CodecType = .mpeg4Video, width: Int = 64, height: Int = 32) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("AVFoundationTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         url = directory.appendingPathComponent("movie.mkv")
 
         let encoder = try VideoEncoder(settings: VideoEncoder.Settings(
-            codec: .mpeg4Video, width: 64, height: 32, timescale: 30, keyframeInterval: 5
+            codec: codec, width: width, height: height, timescale: 30, keyframeInterval: 5
         ))
         var samples: [SampleBuffer] = []
         for index in 0..<30 {
-            let picture = PixelBuffer(width: 64, height: 32, format: .i420)
+            let picture = PixelBuffer(width: width, height: height, format: .i420)
             picture.withMutablePlane(0) { luma in
                 _ = luma.initializeMemory(as: UInt8.self, repeating: UInt8(index * 8))
             }
