@@ -77,7 +77,8 @@ import Testing
         let pcm = AudioFormat.linearPCM(sampleRate: 48000, channelLayout: .stereo, layout: .int16)
         let writer = try MediaWriter(url: path)
         let track = try writer.addTrack(.audio(pcm), timescale: 48000)
-        for chunk in 0..<10 {
+        // Three seconds: long enough that a busy machine doesn't reach the end.
+        for chunk in 0..<30 {
             try writer.write(SampleBuffer(
                 content: .data(BlockBuffer(bytes: [UInt8](repeating: 0, count: 4800 * 4))), format: .audio(pcm),
                 timing: SampleTiming(presentationTime: MediaTime(value: Int64(chunk * 4800), timescale: 48000),
@@ -93,13 +94,24 @@ import Testing
         try player.update()
         #expect(player.currentTime.seconds < 0.01)
         player.play()
-        for _ in 0..<20 {
+        let started = Date()
+        // Until a fifth of a second has played, by the sound; the device
+        // may start late, and the thread sleep long, on a busy machine.
+        while player.currentTime.seconds <= 0.2, Date().timeIntervalSince(started) < 3 {
             Thread.sleep(forTimeInterval: 0.02)
             try player.update()
         }
-        // About 0.4 s played, by the sound.
-        #expect(player.currentTime.seconds > 0.2)
-        #expect(player.currentTime.seconds < 0.6)
+        let played = player.currentTime.seconds
+        #expect(played > 0.2)
+        // No faster than the device takes it: the time that has passed, and
+        // the device's own buffer.
+        #expect(played <= Date().timeIntervalSince(started) + 0.1)
         #expect(output.queuedDuration >= MediaTime(value: 1, timescale: 4))
+        // And held where it is, paused.
+        player.pause()
+        Thread.sleep(forTimeInterval: 0.1)
+        let held = player.currentTime
+        Thread.sleep(forTimeInterval: 0.15)
+        #expect(player.currentTime == held)
     }
 }
