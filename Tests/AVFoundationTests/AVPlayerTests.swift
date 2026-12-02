@@ -1,6 +1,8 @@
 import AVFoundation
 import CacaoRender
+import Foundation
 import Testing
+import VideoCodec
 
 /// Plays a second of gray pictures, each lighter than the last, and reads
 /// what the player publishes to its surface.
@@ -117,6 +119,34 @@ import Testing
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(player.currentTime() == paused)
         #expect(paused.seconds < 1)
+    }
+
+    /// H.264 at a size a GPU decodes. With `MEDIA_TEST_VAAPI=1` it must be
+    /// decoded on one; without, in software where there's none.
+    @Test func picturesDecodedOnTheGPUAreShown() async throws {
+        let movie: Movie
+        do {
+            movie = try Movie(codec: .h264, width: 320, height: 240)
+        } catch VideoCodecError.unsupportedCodec {
+            return
+        }
+        let item = AVPlayerItem(url: movie.url)
+        let player = AVPlayer(playerItem: item)
+        #expect(await eventually { item.status == .readyToPlay && player.surface.hasNewFrame })
+        #expect(item.presentationSize == CGSize(width: 320, height: 240))
+        let first = shown(player)
+        #expect(first?.width == 320)
+        #expect(first?.height == 240)
+        #expect(near(first?.gray, Movie.gray(ofFrame: 0)))
+        if ProcessInfo.processInfo.environment["MEDIA_TEST_VAAPI"] == "1" {
+            #expect(item.isHardwareDecoded)
+        }
+
+        // And after a seek, which starts the decoder again.
+        #expect(await player.seek(to: CMTime(value: 20, timescale: 30)))
+        #expect(await eventually { player.surface.hasNewFrame })
+        #expect(near(shown(player)?.gray, Movie.gray(ofFrame: 20)))
+        #expect(item.error == nil)
     }
 
     @Test func anItemThatCannotBeOpenedFails() async throws {
