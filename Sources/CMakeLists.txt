@@ -1,0 +1,39 @@
+media_add_library(MediaCore)
+
+media_add_library(PixelBuffers)
+target_link_libraries(PixelBuffers PUBLIC MediaCore)
+
+media_add_c_module(CFFmpeg libavcodec libavutil)
+media_add_c_module(CFFmpegScale libswscale)
+media_add_c_module(CFFmpegResample libswresample)
+media_add_c_module(CFFmpegFormat libavformat)
+
+media_add_library(VideoCodec)
+target_link_libraries(VideoCodec PUBLIC MediaCore PixelBuffers CFFmpeg CFFmpegScale)
+
+media_add_library(AudioCodec)
+target_link_libraries(AudioCodec PUBLIC MediaCore CFFmpeg CFFmpegResample)
+
+media_add_library(MediaFiles)
+target_link_libraries(MediaFiles PUBLIC MediaCore CFFmpegFormat)
+
+media_add_library(MediaPlayback)
+target_link_libraries(MediaPlayback PUBLIC MediaCore MediaFiles VideoCodec AudioCodec)
+
+if(MEDIA_BUILD_SDL)
+  media_add_library(MediaSDL)
+  target_link_libraries(MediaSDL PUBLIC MediaCore MediaPlayback SDL3Swift)
+
+  # Apple's media frameworks, over the libraries above and Cacao.
+  if(MEDIA_BUILD_AVFOUNDATION)
+    media_add_library(CoreMedia)
+    target_link_libraries(CoreMedia PUBLIC MediaCore)
+
+    media_add_library(AVFoundation)
+    target_link_libraries(AVFoundation PUBLIC
+      CoreMedia MediaCore PixelBuffers VideoCodec MediaPlayback MediaSDL CacaoRender)
+
+    media_add_library(AVKit)
+    target_link_libraries(AVKit PUBLIC AVFoundation Cacao CacaoRender)
+  endif()
+endif()
