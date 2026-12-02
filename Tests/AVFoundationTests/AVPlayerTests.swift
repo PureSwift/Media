@@ -1,6 +1,8 @@
 import AVFoundation
 import CacaoRender
 import Foundation
+import MediaCore
+import PixelBuffers
 import Testing
 import VideoCodec
 
@@ -122,7 +124,8 @@ import VideoCodec
     }
 
     /// H.264 at a size a GPU decodes. With `MEDIA_TEST_VAAPI=1` it must be
-    /// decoded on one; without, in software where there's none.
+    /// decoded on one, and published in the GPU's own buffers; without, in
+    /// software where there's none.
     @Test func picturesDecodedOnTheGPUAreShown() async throws {
         let movie: Movie
         do {
@@ -134,19 +137,85 @@ import VideoCodec
         let player = AVPlayer(playerItem: item)
         #expect(await eventually { item.status == .readyToPlay && player.surface.hasNewFrame })
         #expect(item.presentationSize == CGSize(width: 320, height: 240))
+        let requiresHardware = ProcessInfo.processInfo.environment["MEDIA_TEST_VAAPI"] == "1"
+        if requiresHardware {
+            #expect(item.isHardwareDecoded)
+            #expect(player.surface.usesPlanarFrames)
+        }
+        if let planar = player.surface.takePlanarFrame()?.frame {
+            // In the GPU's buffers, as NV12: nothing was copied.
+            #expect(item.isHardwareDecoded)
+            #expect(planar.width == 320)
+            #expect(planar.height == 240)
+            #expect(planar.fourCC == ExternalSurface.PlanarFrame.nv12)
+            #expect(planar.planes.count == 2)
+            #expect(planar.planes.allSatisfy { $0.fileDescriptor >= 0 && $0.stride >= 320 })
+            #expect(player.surface.takeFrame() == nil)
+            // A compositor that can't show them says so, and the player
+            // publishes pixels in their place, from where it was.
+            player.surface.failPlanarFrames()
+            #expect(await eventually { (player.surface.takeFrame()?.width ?? 0) > 1 })
+            #expect(!player.surface.usesPlanarFrames)
+            #expect(item.error == nil)
+            #expect(player.currentTime() == .zero)
+        }
         let first = shown(player)
         #expect(first?.width == 320)
         #expect(first?.height == 240)
         #expect(near(first?.gray, Movie.gray(ofFrame: 0)))
-        if ProcessInfo.processInfo.environment["MEDIA_TEST_VAAPI"] == "1" {
-            #expect(item.isHardwareDecoded)
-        }
 
         // And after a seek, which starts the decoder again.
         #expect(await player.seek(to: CMTime(value: 20, timescale: 30)))
         #expect(await eventually { player.surface.hasNewFrame })
         #expect(near(shown(player)?.gray, Movie.gray(ofFrame: 20)))
         #expect(item.error == nil)
+    }
+
+    /// A picture in dma-bufs as the frame a surface shows without copying,
+    /// which keeps the picture until it's released.
+    @Test func aPictureInGPUBuffersIsAPlanarFrame() throws {
+        // Pipes stand in for the dma-bufs: descriptors the picture closes.
+        var luma: [Int32] = [0, 0], chroma: [Int32] = [0, 0]
+        #expect(pipe(&luma) == 0)
+        #expect(pipe(&chroma) == 0)
+        defer { for descriptor in [luma[1], chroma[1]] { close(descriptor) } }
+        let released = Shared(0)
+        let frame: ExternalSurface.PlanarFrame
+        do {
+            let picture = PixelBuffer(
+                width: 1280, height: 720, format: .nv12,
+                color: ColorInfo(matrix: .unspecified, range: .full),
+                dmaBuffer: DMABuffer(planes: [
+                    .init(fileDescriptor: luma[0], bytesPerRow: 1280),
+                    .init(fileDescriptor: chroma[0], offset: 4096, bytesPerRow: 1280),
+                ], modifier: 0x0100_0000_0000_0002),
+                release: { released.update { $0 += 1 } }
+            )
+            frame = try #require(ExternalSurface.PlanarFrame(picture))
+        }
+        #expect(frame.fourCC == ExternalSurface.PlanarFrame.nv12)
+        #expect(frame.width == 1280)
+        #expect(frame.height == 720)
+        #expect(frame.modifier == 0x0100_0000_0000_0002)
+        #expect(frame.planes == [
+            .init(fileDescriptor: luma[0], stride: 1280),
+            .init(fileDescriptor: chroma[0], offset: 4096, stride: 1280),
+        ])
+        // It doesn't say its matrix: BT.709, at this size.
+        #expect(frame.matrix == .bt709)
+        #expect(frame.isFullRange)
+        #expect(frame.isOpaque)
+        #expect(frame.rowOrder == .topFirst)
+
+        // The frame keeps the picture, and its buffers, until released.
+        #expect(released.value == 0)
+        #expect(fcntl(luma[0], F_GETFD) != -1)
+        frame.release()
+        #expect(released.value == 1)
+        #expect(fcntl(luma[0], F_GETFD) == -1)
+
+        // A picture in memory isn't one.
+        #expect(ExternalSurface.PlanarFrame(PixelBuffer(width: 64, height: 32, format: .nv12)) == nil)
     }
 
     @Test func anItemThatCannotBeOpenedFails() async throws {
