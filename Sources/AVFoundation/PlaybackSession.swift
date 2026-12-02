@@ -8,8 +8,9 @@ import PixelBuffers
 import VideoCodec
 
 /// One item playing in a player: a thread that opens the item, decodes it,
-/// keeps its pictures in step with its sound, and publishes each picture,
-/// converted to BGRA, to the player's surface.
+/// keeps its pictures in step with its sound, and publishes each picture
+/// to the player's surface: in the GPU's own buffers when it was decoded
+/// there and the compositor shows them, and converted to BGRA when not.
 ///
 /// The player tells it what to do from any thread; everything of
 /// PureSwift/Media's is made and used on the session's thread only.
@@ -33,6 +34,10 @@ internal final class PlaybackSession: @unchecked Sendable {
 
     /// How long the thread sleeps between looks at the clock while playing.
     private static let tick: TimeInterval = 0.004
+
+    /// How long it sleeps, paused, between looks at whether the compositor
+    /// took a picture in the GPU's buffers.
+    private static let importTick: TimeInterval = 0.1
 
     init(item: AVPlayerItem, surface: ExternalSurface, owner: AVPlayer, wantsPlay: Bool) {
         self.item = item
@@ -89,9 +94,11 @@ internal final class PlaybackSession: @unchecked Sendable {
 
     /// A player for the media, with sound through SDL where there's a
     /// device for it, and silent where there isn't.
-    private static func open(_ url: URL) throws -> Player {
+    private static func open(_ url: URL, exportsDMABuffers: Bool) throws -> Player {
         let location = url.isFileURL ? url.path : url.absoluteString
-        let options = Player.Options(videoDecoder: videoDecoder)
+        var decoder = videoDecoder
+        decoder.exportsDMABuffers = exportsDMABuffers && decoder.hardware != .none
+        let options = Player.Options(videoDecoder: decoder)
         if let output = try? SDLAudioOutput(), let player = try? Player(url: location, audioOutput: output, options: options) {
             return player
         }
@@ -99,8 +106,7 @@ internal final class PlaybackSession: @unchecked Sendable {
     }
 
     /// How pictures are decoded: on the GPU, with VA-API, where there's one
-    /// that decodes the video, and in software where there isn't. Each
-    /// picture is copied into memory, to be converted and published.
+    /// that decodes the video, and in software where there isn't.
     ///
     /// `MEDIA_HARDWARE_DECODING=0` in the environment keeps to software, for
     /// a driver that misbehaves.
@@ -110,9 +116,11 @@ internal final class PlaybackSession: @unchecked Sendable {
     }
 
     private func run() {
-        let player: Player
+        // Pictures stay in the GPU's buffers while the surface takes them.
+        var exports = surface.acceptsPlanarFrames
+        var player: Player
         do {
-            player = try PlaybackSession.open(item.asset.location)
+            player = try PlaybackSession.open(item.asset.location, exportsDMABuffers: exports)
         } catch {
             fail(error)
             return
@@ -135,10 +143,20 @@ internal final class PlaybackSession: @unchecked Sendable {
         var isPlaying = false
         // The first pass shows the first picture, paused.
         var isSettled = false
+        // A picture in the GPU's buffers couldn't be published.
+        var mustCopy = false
         while true {
+            // A picture in the GPU's buffers that the compositor hasn't
+            // taken yet may still be refused: looked at again shortly.
+            let awaitsImport = exports && surface.hasNewFrame
             condition.lock()
             while !isCancelled, seeks.isEmpty, !wantsPlay, !isPlaying, isSettled {
-                condition.wait()
+                guard awaitsImport else {
+                    condition.wait()
+                    continue
+                }
+                _ = condition.wait(until: Date(timeIntervalSinceNow: PlaybackSession.importTick))
+                break
             }
             if !isCancelled, seeks.isEmpty, wantsPlay, isPlaying {
                 _ = condition.wait(until: Date(timeIntervalSinceNow: PlaybackSession.tick))
@@ -151,6 +169,27 @@ internal final class PlaybackSession: @unchecked Sendable {
             guard !cancelled else {
                 pending.forEach { $0.handler?(false) }
                 break
+            }
+
+            if exports, !surface.acceptsPlanarFrames || mustCopy {
+                // The compositor can't show the GPU's buffers: the item is
+                // opened again where it is, its pictures copied into memory.
+                let time = player.currentTime
+                do {
+                    let reopened = try PlaybackSession.open(item.asset.location, exportsDMABuffers: false)
+                    player.pause()
+                    player = reopened
+                } catch {
+                    pending.forEach { $0.handler?(false) }
+                    fail(error)
+                    NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+                    break
+                }
+                exports = false
+                mustCopy = false
+                player.seek(to: time)
+                if isPlaying { player.play() }
+                shown = nil
             }
 
             // Only the last of several seeks is made.
@@ -172,8 +211,11 @@ internal final class PlaybackSession: @unchecked Sendable {
                 break
             }
             if let picture = player.picture?.image as? PixelBuffer, picture !== shown {
-                publish(picture, with: converter)
-                shown = picture
+                if publish(picture, with: converter) {
+                    shown = picture
+                } else {
+                    mustCopy = exports
+                }
             }
             let now = player.currentTime
             let isHardwareDecoded = player.isHardwareAccelerated
@@ -199,8 +241,14 @@ internal final class PlaybackSession: @unchecked Sendable {
         player.pause()
     }
 
-    private func publish(_ picture: PixelBuffer, with converter: PixelConverter?) {
-        guard let converter, let converted = try? converter.convert(picture) else { return }
+    /// Whether the picture was published: not when it's in the GPU's
+    /// buffers and the surface doesn't take them, or it can't be converted.
+    private func publish(_ picture: PixelBuffer, with converter: PixelConverter?) -> Bool {
+        guard picture.isInMemory else {
+            guard let frame = ExternalSurface.PlanarFrame(picture) else { return false }
+            return surface.publish(frame: frame)
+        }
+        guard let converter, let converted = try? converter.convert(picture) else { return false }
         converted.withPlane(0) { pixels in
             surface.publish(
                 pixels: pixels,
@@ -212,6 +260,7 @@ internal final class PlaybackSession: @unchecked Sendable {
                 isOpaque: true
             )
         }
+        return true
     }
 
     /// The item can't be played, or can't go on.
