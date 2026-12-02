@@ -137,6 +137,9 @@ var appleTargets: [Target] {
                 "CoreMedia", "AVFoundation", "AVKit", "MediaCore", "PixelBuffers", "VideoCodec", "MediaFiles",
                 .product(name: "CacaoRender", package: "Cacao"),
                 .product(name: "Cacao", package: "Cacao"),
+                // To draw a player's surface with Cacao's SDL renderer.
+                .product(name: "CacaoSDLRenderer", package: "Cacao"),
+                .product(name: "SDL3Swift", package: "SDL"),
             ]
         ),
     ]
