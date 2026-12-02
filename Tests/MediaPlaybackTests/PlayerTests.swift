@@ -113,6 +113,25 @@ final class TestAudioOutput: AudioOutput {
         return try body(path)
     }
 
+    @Test func decodesAsItsOptionsSay() throws {
+        try withMovie(audio: false) { path in
+            // No such device: libavcodec decodes in software, and the player
+            // plays as it would have.
+            let hardware = VideoDecoder.Options(hardware: .vaapi(device: "/nonexistent/renderD128"))
+            let clock = ManualClock()
+            let player = try Player(url: path, clock: clock, options: Player.Options(videoDecoder: hardware))
+            #expect(player.options.videoDecoder.hardware == hardware.hardware)
+            #expect(frame(try player.update()) == 0)
+            #expect(!player.isHardwareAccelerated)
+            #expect((player.picture?.image as? PixelBuffer)?.isInMemory == true)
+            player.play()
+            clock.now = PlayerTests.seconds(500)
+            #expect(frame(try player.update()) == 15)
+            // And by default, in software.
+            #expect(try Player(url: path).options.videoDecoder.hardware == VideoDecoder.Hardware.none)
+        }
+    }
+
     @Test func opensPausedAtTheFirstPicture() throws {
         try withMovie { path in
             let output = TestAudioOutput()
