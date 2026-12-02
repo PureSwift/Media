@@ -1,6 +1,7 @@
 import CSDL3
 import MediaCore
 import MediaPlayback
+import Synchronization
 
 /// Plays a player's sound through SDL3: an audio stream bound to a playback
 /// device, which SDL converts and mixes for it.
@@ -49,14 +50,25 @@ public final class SDLAudioOutput: AudioOutput {
     /// An output on `device`, SDL's default playback device unless told,
     /// once opened. SDL's audio is started here, and stopped when it goes.
     public init(device: SDL_AudioDeviceID = SDLAudioOutput.defaultDevice) throws {
-        guard SDL_InitSubSystem(SDL_InitFlags(SDL_INIT_AUDIO)) else { throw Error.current }
+        try SDLAudioOutput.subsystem.withLock { _ in
+            guard SDL_InitSubSystem(SDL_InitFlags(SDL_INIT_AUDIO)) else { throw Error.current }
+        }
         self.device = device
     }
 
     deinit {
-        if let stream { SDL_DestroyAudioStream(stream) }
-        SDL_QuitSubSystem(SDL_InitFlags(SDL_INIT_AUDIO))
+        let stream = stream
+        SDLAudioOutput.subsystem.withLock { _ in
+            if let stream { SDL_DestroyAudioStream(stream) }
+            SDL_QuitSubSystem(SDL_InitFlags(SDL_INIT_AUDIO))
+        }
     }
+
+    /// Held while SDL's audio is started or stopped, or a device opened or
+    /// closed: SDL counts who started it, but not safely from several
+    /// threads at once, and players make their outputs on threads of their
+    /// own.
+    private static let subsystem = Mutex<Void>(())
 
     public func open(_ format: AudioFormat) throws {
         guard format.codec == .linearPCM, let pcm = format.pcm, pcm.isInterleaved, !pcm.isBigEndian else {
@@ -70,13 +82,16 @@ public final class SDLAudioOutput: AudioOutput {
         case (.float, 32): sdlFormat = SDL_AUDIO_F32LE
         default: throw Error.unsupportedFormat("\(pcm.bitsPerSample)-bit \(pcm.sampleType)")
         }
-        if let stream {
-            SDL_DestroyAudioStream(stream)
-            self.stream = nil
-        }
+        let old = stream
+        self.stream = nil
         var spec = SDL_AudioSpec(format: sdlFormat, channels: Int32(format.channelCount), freq: Int32(format.sampleRate.rounded()))
+        let device = device
         // The device starts paused.
-        guard let stream = SDL_OpenAudioDeviceStream(device, &spec, nil, nil) else { throw Error.current }
+        let opened: OpaquePointer? = SDLAudioOutput.subsystem.withLock { _ in
+            if let old { SDL_DestroyAudioStream(old) }
+            return SDL_OpenAudioDeviceStream(device, &spec, nil, nil)
+        }
+        guard let stream = opened else { throw Error.current }
         self.stream = stream
         self.format = format
         self.bytesPerFrame = format.bytesPerFrame ?? 0
