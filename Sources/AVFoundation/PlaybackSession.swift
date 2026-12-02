@@ -91,10 +91,22 @@ internal final class PlaybackSession: @unchecked Sendable {
     /// device for it, and silent where there isn't.
     private static func open(_ url: URL) throws -> Player {
         let location = url.isFileURL ? url.path : url.absoluteString
-        if let output = try? SDLAudioOutput(), let player = try? Player(url: location, audioOutput: output) {
+        let options = Player.Options(videoDecoder: videoDecoder)
+        if let output = try? SDLAudioOutput(), let player = try? Player(url: location, audioOutput: output, options: options) {
             return player
         }
-        return try Player(url: location)
+        return try Player(url: location, options: options)
+    }
+
+    /// How pictures are decoded: on the GPU, with VA-API, where there's one
+    /// that decodes the video, and in software where there isn't. Each
+    /// picture is copied into memory, to be converted and published.
+    ///
+    /// `MEDIA_HARDWARE_DECODING=0` in the environment keeps to software, for
+    /// a driver that misbehaves.
+    private static var videoDecoder: VideoDecoder.Options {
+        guard ProcessInfo.processInfo.environment["MEDIA_HARDWARE_DECODING"] != "0" else { return VideoDecoder.Options() }
+        return VideoDecoder.Options(hardware: .vaapi())
     }
 
     private func run() {
@@ -164,7 +176,11 @@ internal final class PlaybackSession: @unchecked Sendable {
                 shown = picture
             }
             let now = player.currentTime
-            item.update { $0.currentTime = now }
+            let isHardwareDecoded = player.isHardwareAccelerated
+            item.update { state in
+                state.currentTime = now
+                state.isHardwareDecoded = isHardwareDecoded
+            }
             pending.last?.handler?(true)
 
             let ended = isPlaying && player.state == .ended
