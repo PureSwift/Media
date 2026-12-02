@@ -1,0 +1,56 @@
+name: Swift
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  macos:
+    name: macOS
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      # The runners' stable Xcode has an older Swift than the toolchain
+      # from swift.org, which PureSwift/SDL is built with.
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - uses: SwiftyLab/setup-swift@latest
+        with:
+          swift-version: "6.4.2"
+      - name: Swift version
+        run: swift --version
+      - name: Install dependencies
+        # Homebrew's FFmpeg is the newest: 9 where Debian's is 7.
+        run: brew install ffmpeg sdl3 pkg-config
+      - name: FFmpeg version
+        run: pkg-config --modversion libavcodec libavformat libavutil libswscale libswresample sdl3
+      - name: Build
+        run: swift build --build-tests
+      - name: Test
+        run: swift test
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    # Debian 13, for its FFmpeg 7.1 and SDL 3.2, and Swift 6.4, which
+    # PureSwift/Cacao needs.
+    container: swift:6.4-trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            pkg-config libavcodec-dev libavformat-dev libavutil-dev \
+            libswscale-dev libswresample-dev libsdl3-dev \
+            libcairo2-dev libfontconfig-dev libfreetype-dev
+      - name: FFmpeg version
+        run: pkg-config --modversion libavcodec libavformat libavutil libswscale libswresample sdl3
+      - name: Build
+        run: swift build --build-tests
+      - name: Test
+        # Without a GPU: the hardware decoding tests check the fall back
+        # to software, and SDL's sound goes to its dummy driver.
+        run: swift test
