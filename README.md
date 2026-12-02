@@ -173,6 +173,11 @@ picture to BGRA and publishes it to one of Cacao's external surfaces; its
 sound goes to SDL's default playback device. `VideoPlayer` fits the pictures
 to the view, with a play and pause button, the time and a scrubber.
 
+It decodes on the GPU, with VA-API, where there's one that decodes the video,
+and in software where there isn't; `MEDIA_HARDWARE_DECODING=0` in the
+environment keeps to software. Each picture is still copied into memory to be
+shown.
+
 Unlike Apple's, there is no key-value observing (use a periodic time observer
 and the item's `didPlayToEndTimeNotification`), an item plays at its own rate
 only, seeks are always exact, and `play` at an item's end starts it again.
