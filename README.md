@@ -140,6 +140,14 @@ sound queued, and returns the latest picture due. Time follows the sound the
 output reports played, or the host's clock when there's no sound, or once
 it ends.
 
+Pictures are decoded in software unless the player's options say otherwise;
+on Linux, a player can decode on VA-API, as a `VideoDecoder` does:
+
+```swift
+let options = Player.Options(videoDecoder: .init(hardware: .vaapi()))
+let player = try Player(url: "movie.mkv", options: options)
+```
+
 ## AVKit
 
 On Linux, sources written against Apple's AVKit compile, and show a player's
