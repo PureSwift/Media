@@ -48,10 +48,13 @@ public final class SDLAudioOutput: AudioOutput {
     private var paused = true
 
     /// An output on `device`, SDL's default playback device unless told,
-    /// once opened. SDL's audio is started here, and stopped when it goes.
+    /// once opened. SDL's audio is started by the first output, and left
+    /// running when outputs go.
     public init(device: SDL_AudioDeviceID = SDLAudioOutput.defaultDevice) throws {
-        try SDLAudioOutput.subsystem.withLock { _ in
+        try SDLAudioOutput.subsystem.withLock { isStarted in
+            guard !isStarted else { return }
             guard SDL_InitSubSystem(SDL_InitFlags(SDL_INIT_AUDIO)) else { throw Error.current }
+            isStarted = true
         }
         self.device = device
     }
@@ -60,15 +63,17 @@ public final class SDLAudioOutput: AudioOutput {
         let stream = stream
         SDLAudioOutput.subsystem.withLock { _ in
             if let stream { SDL_DestroyAudioStream(stream) }
-            SDL_QuitSubSystem(SDL_InitFlags(SDL_INIT_AUDIO))
         }
     }
 
-    /// Held while SDL's audio is started or stopped, or a device opened or
-    /// closed: SDL counts who started it, but not safely from several
-    /// threads at once, and players make their outputs on threads of their
-    /// own.
-    private static let subsystem = Mutex<Void>(())
+    /// Whether SDL's audio was started here; held while it is, or a device
+    /// is opened or closed. Players make their outputs on threads of their
+    /// own, and SDL's subsystems aren't started or stopped safely from
+    /// several threads at once: not audio by two outputs, and not audio by
+    /// an output while the app's main thread starts or stops video, which
+    /// stopping audio each time the last output went would risk again and
+    /// again. So it's started once, and never stopped here.
+    private static let subsystem = Mutex<Bool>(false)
 
     public func open(_ format: AudioFormat) throws {
         guard format.codec == .linearPCM, let pcm = format.pcm, pcm.isInterleaved, !pcm.isBigEndian else {
