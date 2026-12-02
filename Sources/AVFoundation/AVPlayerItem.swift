@@ -36,6 +36,7 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
         package var presentationSize = CGSize.zero
         package var error: Error?
         package var currentTime = CMTime.zero
+        package var isHardwareDecoded = false
     }
 
     private let lock = NSLock()
@@ -77,6 +78,11 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
     /// Where playback is.
     public func currentTime() -> CMTime {
         read { $0.currentTime }
+    }
+
+    /// Whether its last picture was decoded on the GPU, not in software.
+    package var isHardwareDecoded: Bool {
+        read { $0.isHardwareDecoded }
     }
 
     private func read<Value>(_ body: (State) -> Value) -> Value {
