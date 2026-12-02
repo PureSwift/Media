@@ -168,15 +168,17 @@ struct Movie: View {
 }
 ```
 
-`AVPlayer` opens and decodes its item on a thread of its own, converts each
-picture to BGRA and publishes it to one of Cacao's external surfaces; its
+`AVPlayer` opens and decodes its item on a thread of its own, and publishes
+each picture to one of Cacao's external surfaces, converted to BGRA; its
 sound goes to SDL's default playback device. `VideoPlayer` fits the pictures
 to the view, with a play and pause button, the time and a scrubber.
 
 It decodes on the GPU, with VA-API, where there's one that decodes the video,
 and in software where there isn't; `MEDIA_HARDWARE_DECODING=0` in the
-environment keeps to software. Each picture is still copied into memory to be
-shown.
+environment keeps to software. Pictures decoded on the GPU are published in
+its own buffers, as NV12 dma-bufs, which Cacao's OpenGL ES 2 renderer shows
+without copying; where the compositor can't import them, the player goes back
+to copying each into memory and converting it.
 
 Unlike Apple's, there is no key-value observing (use a periodic time observer
 and the item's `didPlayToEndTimeNotification`), an item plays at its own rate
