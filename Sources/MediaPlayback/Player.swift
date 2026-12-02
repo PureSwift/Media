@@ -25,8 +25,13 @@ public final class Player {
         /// How far ahead sound is queued.
         public var audioAhead: MediaTime
 
-        public init(audioAhead: MediaTime = MediaTime(value: 1, timescale: 2)) {
+        /// How the pictures are decoded: on hardware, where asked for and
+        /// there is some, and as dma-bufs or in memory.
+        public var videoDecoder: VideoDecoder.Options
+
+        public init(audioAhead: MediaTime = MediaTime(value: 1, timescale: 2), videoDecoder: VideoDecoder.Options = VideoDecoder.Options()) {
             self.audioAhead = audioAhead
+            self.videoDecoder = videoDecoder
         }
     }
 
@@ -52,6 +57,12 @@ public final class Player {
 
     /// The picture showing, from the last `update`.
     public private(set) var picture: SampleBuffer?
+
+    /// Whether the last picture decoded came from the hardware asked for in
+    /// the options, not from libavcodec in software.
+    public var isHardwareAccelerated: Bool {
+        videoDecoder?.isHardwareAccelerated ?? false
+    }
 
     private let reader: MediaReader
 
@@ -98,7 +109,7 @@ public final class Player {
             switch track.format {
             case .video(let format) where videoDecoder == nil:
                 // A track it can't decode is passed over.
-                guard let decoder = try? VideoDecoder(format: format) else { continue }
+                guard let decoder = try? VideoDecoder(format: format, options: options.videoDecoder) else { continue }
                 (videoTrack, videoDecoder) = (track, decoder)
             case .audio(let format) where audioDecoder == nil && audioOutput != nil:
                 let pcm = AudioFormat.linearPCM(sampleRate: format.sampleRate, channelLayout: .standard(channelCount: format.channelCount),
