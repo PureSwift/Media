@@ -20,7 +20,9 @@ public final class PixelConverter {
 
     private let ffmpegFormat: AVPixelFormat
 
-    private var context: OpaquePointer?
+    /// libswscale's context, through the shim, which hides how its type
+    /// differs between FFmpeg's versions.
+    private var context: UnsafeMutableRawPointer?
 
     /// What the context was set up for.
     private var key: Key?
@@ -51,7 +53,7 @@ public final class PixelConverter {
     }
 
     deinit {
-        sws_freeContext(context)
+        cffmpeg_sws_free(context)
     }
 
     /// The picture, converted into a buffer of its own.
@@ -80,7 +82,7 @@ public final class PixelConverter {
                 // libswscale reads four of each.
                 while sourcePlanes.count < 4 { sourcePlanes.append(nil); sourceStrides.append(0) }
                 while destinationPlanes.count < 4 { destinationPlanes.append(nil); destinationStrides.append(0) }
-                let rows = sws_scale(context, sourcePlanes, sourceStrides, 0, Int32(picture.height), destinationPlanes, destinationStrides)
+                let rows = cffmpeg_sws_scale(context, sourcePlanes, sourceStrides, 0, Int32(picture.height), destinationPlanes, destinationStrides)
                 guard rows > 0 else { throw VideoCodecError.ffmpeg(rows) }
             }
         }
@@ -88,15 +90,15 @@ public final class PixelConverter {
 
     /// The context for this picture and output, made again when either
     /// changes.
-    private func prepare(for picture: PixelBuffer, sourceFormat: AVPixelFormat, output: PixelBuffer) throws -> OpaquePointer {
+    private func prepare(for picture: PixelBuffer, sourceFormat: AVPixelFormat, output: PixelBuffer) throws -> UnsafeMutableRawPointer {
         let matrix = picture.color.matrix == .unspecified
             ? (picture.height >= 720 ? MatrixCoefficients.bt709 : .smpte170M) : picture.color.matrix
         let key = Key(width: picture.width, height: picture.height, format: picture.format, matrix: matrix,
                       range: picture.color.range, outputWidth: output.width, outputHeight: output.height)
         if let context, key == self.key { return context }
-        guard let made = sws_getCachedContext(
+        guard let made = cffmpeg_sws_cached_context(
             context, Int32(picture.width), Int32(picture.height), sourceFormat,
-            Int32(output.width), Int32(output.height), ffmpegFormat, SWS_BILINEAR, nil, nil, nil
+            Int32(output.width), Int32(output.height), ffmpegFormat
         ) else {
             throw VideoCodecError.unsupportedPixelFormat("\(picture.format.name) to \(format.name)")
         }
@@ -109,8 +111,8 @@ public final class PixelConverter {
         }
         // YUV in to RGB out: the picture's matrix and range, full-range RGB.
         let coefficients = sws_getCoefficients(space)
-        sws_setColorspaceDetails(made, coefficients, picture.color.range == .full ? 1 : 0,
-                                 coefficients, format.isYUV ? (picture.color.range == .full ? 1 : 0) : 1, 0, 1 << 16, 1 << 16)
+        cffmpeg_sws_set_colorspace(made, coefficients, picture.color.range == .full ? 1 : 0,
+                                   coefficients, format.isYUV ? (picture.color.range == .full ? 1 : 0) : 1)
         self.key = key
         return made
     }
