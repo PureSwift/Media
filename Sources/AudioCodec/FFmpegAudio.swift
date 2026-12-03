@@ -11,6 +11,7 @@ extension CodecType {
         case .aac: AV_CODEC_ID_AAC
         case .opus: AV_CODEC_ID_OPUS
         case .mp3: AV_CODEC_ID_MP3
+        case .mp2: AV_CODEC_ID_MP2
         case .flac: AV_CODEC_ID_FLAC
         case .vorbis: AV_CODEC_ID_VORBIS
         case .ac3: AV_CODEC_ID_AC3
