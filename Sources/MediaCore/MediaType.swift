@@ -65,6 +65,11 @@ public struct CodecType: RawRepresentable, Hashable, Sendable, ExpressibleByStri
     public static let vp8: CodecType = "vp08"
     public static let vp9: CodecType = "vp09"
     public static let mpeg4Video: CodecType = "mp4v"
+    public static let mpeg2Video: CodecType = "mp2v"
+    public static let mpeg1Video: CodecType = "mp1v"
+    public static let h263: CodecType = "h263"
+    public static let vc1: CodecType = "vc-1"
+    public static let theora: CodecType = "theo"
     public static let jpeg: CodecType = "jpeg"
     public static let proRes422: CodecType = "apcn"
 
@@ -74,6 +79,8 @@ public struct CodecType: RawRepresentable, Hashable, Sendable, ExpressibleByStri
     public static let aac: CodecType = "mp4a"
     public static let opus: CodecType = "Opus"
     public static let mp3: CodecType = ".mp3"
+    /// MPEG-1 Audio Layer II.
+    public static let mp2: CodecType = ".mp2"
     public static let flac: CodecType = "fLaC"
     public static let vorbis: CodecType = "vorb"
     public static let ac3: CodecType = "ac-3"
