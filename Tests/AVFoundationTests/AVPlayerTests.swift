@@ -188,7 +188,7 @@ import VideoCodec
                 dmaBuffer: DMABuffer(planes: [
                     .init(fileDescriptor: luma[0], bytesPerRow: 1280),
                     .init(fileDescriptor: chroma[0], offset: 4096, bytesPerRow: 1280),
-                ], modifier: 0x0100_0000_0000_0002),
+                ], modifier: 0x0100_0000_0000_0002, identifier: 42),
                 release: { released.update { $0 += 1 } }
             )
             frame = try #require(ExternalSurface.PlanarFrame(picture))
@@ -206,6 +206,8 @@ import VideoCodec
         #expect(frame.isFullRange)
         #expect(frame.isOpaque)
         #expect(frame.rowOrder == .topFirst)
+        // Which buffers it's in, so they're imported once.
+        #expect(frame.identifier == 42)
 
         // The frame keeps the picture, and its buffers, until released.
         #expect(released.value == 0)
