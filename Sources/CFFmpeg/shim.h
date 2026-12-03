@@ -89,6 +89,13 @@ static inline int cffmpeg_codec_has_vaapi(const AVCodec *codec) {
     }
 }
 
+/// Whether a frame is on a VA-API surface.
+static inline int cffmpeg_frame_is_vaapi(const AVFrame *frame) { return frame->format == AV_PIX_FMT_VAAPI; }
+
+/// A VA-API frame's surface: its VASurfaceID, which libavutil keeps where
+/// the fourth plane's pointer would be.
+static inline uint32_t cffmpeg_vaapi_surface(const AVFrame *frame) { return (uint32_t)(uintptr_t)frame->data[3]; }
+
 static inline int cffmpeg_hwframe_map_read(void) { return AV_HWFRAME_MAP_READ; }
 
 // A frame mapped to DRM PRIME: its layers and their planes, as dma-bufs.
@@ -157,6 +164,13 @@ static inline int cffmpeg_codec_has_vaapi(const AVCodec *codec) {
         if ((config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) && config->device_type == AV_HWDEVICE_TYPE_VAAPI) return 1;
     }
 }
+
+/// Whether a frame is on a VA-API surface.
+static inline int cffmpeg_frame_is_vaapi(const AVFrame *frame) { return frame->format == AV_PIX_FMT_VAAPI; }
+
+/// A VA-API frame's surface: its VASurfaceID, which libavutil keeps where
+/// the fourth plane's pointer would be.
+static inline uint32_t cffmpeg_vaapi_surface(const AVFrame *frame) { return (uint32_t)(uintptr_t)frame->data[3]; }
 
 static inline int cffmpeg_hwframe_map_read(void) { return AV_HWFRAME_MAP_READ; }
 
