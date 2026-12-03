@@ -46,15 +46,24 @@ public struct PixelFormat: Hashable, Sendable, CustomStringConvertible {
     /// The significant bits of each component.
     public var bitsPerComponent: Int
 
+    /// How far up its bytes each component's bits are: 6 for P010's 10
+    /// bits in the high bits of 16, 0 for FFmpeg's 10-bit formats, in the
+    /// low bits.
+    public var componentShift: Int
+
     /// Its code in Linux's DRM, which shared GPU buffers carry
     /// (`drm_fourcc.h`); nil for a format DRM doesn't name.
     public var drmFormat: FourCharacterCode?
 
-    public init(name: String, planes: [Plane], isYUV: Bool, bitsPerComponent: Int = 8, drmFormat: FourCharacterCode? = nil) {
+    public init(
+        name: String, planes: [Plane], isYUV: Bool, bitsPerComponent: Int = 8, componentShift: Int = 0,
+        drmFormat: FourCharacterCode? = nil
+    ) {
         self.name = name
         self.planes = planes
         self.isYUV = isYUV
         self.bitsPerComponent = bitsPerComponent
+        self.componentShift = componentShift
         self.drmFormat = drmFormat
     }
 
@@ -102,6 +111,7 @@ public struct PixelFormat: Hashable, Sendable, CustomStringConvertible {
         planes: [Plane(bytesPerElement: 2), Plane(bytesPerElement: 4, horizontalSubsampling: 2, verticalSubsampling: 2)],
         isYUV: true,
         bitsPerComponent: 10,
+        componentShift: 6,
         drmFormat: "P010"
     )
 
