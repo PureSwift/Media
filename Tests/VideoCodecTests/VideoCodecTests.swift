@@ -94,6 +94,67 @@ import VideoCodec
         }
     }
 
+    @Test func decodesFFmpegsOtherFormats() throws {
+        // MPEG-2 in 4:2:2, which this library has no name for but FFmpeg's.
+        let format = try #require(PixelFormat(ffmpegName: "yuv422p"))
+        let (width, height) = (64, 48)
+        let encoder = try VideoEncoder(settings: VideoEncoder.Settings(
+            codec: .mpeg2Video, width: width, height: height, pixelFormat: format, timescale: 30, bitRate: 4_000_000
+        ))
+        let source = PixelBuffer(width: width, height: height, format: format, color: .bt709)
+        source.withMutablePlane(0) { luma in
+            for y in 0..<height {
+                for x in 0..<width { luma[y * source.planes[0].bytesPerRow + x] = UInt8(16 + x * 2 + y) }
+            }
+        }
+        source.withMutablePlane(1) { $0.initializeMemory(as: UInt8.self, repeating: 128) }
+        source.withMutablePlane(2) { $0.initializeMemory(as: UInt8.self, repeating: 128) }
+        var coded = try encoder.encode(source, presentationTime: .zero, keyframe: true)
+        coded += try encoder.finish()
+        let decoder = try VideoDecoder(format: encoder.format)
+        var decoded: [SampleBuffer] = []
+        for sample in coded { decoded += try decoder.decode(sample) }
+        decoded += try decoder.finish()
+        let image = try #require(decoded.first?.image as? PixelBuffer)
+        #expect(image.format == format)
+        #expect(image.planes.map(\.width) == [64, 32, 32] && image.planes.map(\.height) == [48, 48, 48])
+        #expect(lumaDifference(source, image) < 6)
+        // And to RGB, gray as the source.
+        let rgba = try PixelConverter(to: .rgba8).convert(image)
+        rgba.withPlane(0) { pixels in
+            let offset = 10 * rgba.planes[0].bytesPerRow + 10 * 4
+            #expect(abs(Int(pixels[offset]) - Int(pixels[offset + 1])) <= 3 && pixels[offset + 3] == 255)
+        }
+    }
+
+    @Test func describesFFmpegsPixelFormats() throws {
+        #expect(PixelFormat(ffmpegName: "yuv420p") == .i420)
+        #expect(PixelFormat(ffmpegName: "nv12") == .nv12)
+        #expect(PixelFormat(ffmpegName: "rgba") == .rgba8)
+        let full = try #require(PixelFormat(ffmpegName: "yuv444p"))
+        #expect(full.name == "yuv444p" && full.isYUV && full.bitsPerComponent == 8)
+        #expect(full.planes == Array(repeating: PixelFormat.Plane(bytesPerElement: 1), count: 3))
+        let deep = try #require(PixelFormat(ffmpegName: "yuv420p10le"))
+        #expect(deep.bitsPerComponent == 10 && deep.componentShift == 0)
+        // A new picture's chroma is gray: 512, in the low bits.
+        PixelBuffer(width: 2, height: 2, format: deep).withPlane(1) { chroma in
+            #expect(chroma.load(as: UInt16.self) == UInt16(512).littleEndian)
+        }
+        #expect(deep.planes == [
+            PixelFormat.Plane(bytesPerElement: 2),
+            PixelFormat.Plane(bytesPerElement: 2, horizontalSubsampling: 2, verticalSubsampling: 2),
+            PixelFormat.Plane(bytesPerElement: 2, horizontalSubsampling: 2, verticalSubsampling: 2),
+        ])
+        let planarRGB = try #require(PixelFormat(ffmpegName: "gbrp"))
+        #expect(!planarRGB.isYUV && planarRGB.planes.count == 3)
+        #expect(PixelFormat(ffmpegName: "rgb24")?.planes == [PixelFormat.Plane(bytesPerElement: 3)])
+        #expect(PixelFormat(ffmpegName: "yuyv422")?.planes == [PixelFormat.Plane(bytesPerElement: 2)])
+        // Palettes, single bits, hardware surfaces and names FFmpeg doesn't know.
+        for name in ["pal8", "monob", "vaapi", "nonsense"] {
+            #expect(PixelFormat(ffmpegName: name) == nil, "\(name)")
+        }
+    }
+
     @Test func refusesWhatItCantDo() throws {
         #expect(throws: VideoCodecError.unsupportedCodec("zzzz")) {
             try VideoDecoder(format: VideoFormat(codec: "zzzz", width: 16, height: 16))
