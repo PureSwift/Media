@@ -73,7 +73,9 @@ let decoder = try VideoDecoder(format: format, options: .init(hardware: .vaapi()
 
 Its pictures are then NV12 (or P010) in the GPU's own dma-bufs, to show
 without copying, holding their surface until they go; without
-`exportsDMABuffers`, they're copied into memory.
+`exportsDMABuffers`, they're copied into memory. Each says which of the
+decoder's surfaces it's on (`DMABuffer.identifier`), so a viewer imports a
+surface once, not with every picture drawn into it.
 
 `PixelConverter` makes a picture again in another format or size, with the
 picture's own matrix and range: a decoder's YUV as the BGRA a view shows.
