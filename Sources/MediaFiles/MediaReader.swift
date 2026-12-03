@@ -64,7 +64,16 @@ public final class MediaReader {
         var tracks: [Track] = []
         for index in 0..<Int(context.pointee.nb_streams) {
             guard let stream = context.pointee.streams[index], let parameters = stream.pointee.codecpar,
-                  let format = FormatDescription(parameters: parameters) else { continue }
+                  var format = FormatDescription(parameters: parameters) else { continue }
+            if case .video(var video) = format {
+                // The file's pixel aspect ratio, as an MP4's `pasp`, over the
+                // codec's, as libavformat weighs them.
+                let aspect = av_guess_sample_aspect_ratio(context, stream, nil)
+                if aspect.num > 0, aspect.den > 0 {
+                    video.pixelAspectRatio = (Int(aspect.num), Int(aspect.den))
+                    format = .video(video)
+                }
+            }
             let timeBase = stream.pointee.time_base
             let language = av_dict_get(stream.pointee.metadata, "language", nil, 0).flatMap { $0.pointee.value }.map { String(cString: $0) }
             tracks.append(Track(
