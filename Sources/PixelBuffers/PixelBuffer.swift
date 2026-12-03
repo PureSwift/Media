@@ -238,14 +238,14 @@ final class PixelStorage: @unchecked Sendable {
     func clear(format: PixelFormat, planes: [PixelBuffer.Plane]) {
         for (index, plane) in planes.enumerated() {
             let base = bases[index]
-            guard format.isYUV, index > 0 else {
+            guard format.isYUV, index == 1 || index == 2 else {
                 base.initializeMemory(as: UInt8.self, repeating: 0, count: plane.byteCount)
                 continue
             }
-            // Chroma's middle value: 128 for 8 bits, 512 in the high bits
-            // of 16 for 10.
+            // Chroma's middle value: 128 for 8 bits, 512 for 10, where the
+            // format keeps its bits in 16.
             if format.bitsPerComponent > 8 {
-                let middle = UInt16(1 << (format.bitsPerComponent - 1)) << (16 - format.bitsPerComponent)
+                let middle = UInt16(1 << (format.bitsPerComponent - 1)) << format.componentShift
                 base.initializeMemory(as: UInt16.self, repeating: middle.littleEndian, count: plane.byteCount / 2)
             } else {
                 base.initializeMemory(as: UInt8.self, repeating: 128, count: plane.byteCount)
