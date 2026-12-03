@@ -285,9 +285,17 @@ public struct DMABuffer: Sendable {
     /// `DRM_FORMAT_MOD_INVALID`.
     public static let noModifier: UInt64 = 0x00ff_ffff_ffff_ffff
 
-    public init(planes: [Plane], modifier: UInt64 = DMABuffer.noModifier) {
+    /// Which GPU buffer this is, when its maker draws into the same ones
+    /// again and again, as a decoder does into its pool of surfaces: the
+    /// same for every export of one buffer, whatever its descriptors, and
+    /// never another buffer's. With it, a viewer imports a buffer once,
+    /// not with every picture. `nil` if the maker doesn't say.
+    public var identifier: UInt64?
+
+    public init(planes: [Plane], modifier: UInt64 = DMABuffer.noModifier, identifier: UInt64? = nil) {
         self.planes = planes
         self.modifier = modifier
+        self.identifier = identifier
     }
 
     /// Closes each distinct descriptor once: planes often share one.
