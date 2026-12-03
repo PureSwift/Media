@@ -87,6 +87,7 @@ import VideoCodec
         let decoder = try VideoDecoder(format: format, options: VideoDecoder.Options(hardware: .vaapi(), exportsDMABuffers: true))
         var count = 0
         var kept: [PixelBuffer] = []
+        var surfaces: Set<UInt64> = []
         for batch in try samples.map({ try decoder.decode($0) }) + [decoder.finish()] {
             for picture in batch {
                 let pixels = try #require(picture.image as? PixelBuffer)
@@ -104,7 +105,11 @@ import VideoCodec
                     #expect(fcntl(plane.fileDescriptor, F_GETFD) >= 0)
                     #expect(plane.bytesPerRow >= 128)
                 }
-                // A viewer holds a few.
+                // A viewer holds a few, each on a surface of its own,
+                // which says which it is.
+                let surface = try #require(buffer.identifier)
+                #expect(!kept.contains { $0.dmaBufferIdentifier == surface })
+                surfaces.insert(surface)
                 kept.append(pixels)
                 if kept.count > 3 { kept.removeFirst() }
             }
@@ -112,6 +117,15 @@ import VideoCodec
         if count == 0, requiresHardware { Issue.record("VA-API didn't decode") }
         guard count > 0 else { return }
         #expect(count == 10)
+        // Another decoder's surfaces are others, though they have the same
+        // numbers in a pool of its own.
+        let other = try VideoDecoder(format: format, options: VideoDecoder.Options(hardware: .vaapi(), exportsDMABuffers: true))
+        for batch in try samples.map({ try other.decode($0) }) + [other.finish()] {
+            for picture in batch {
+                let identifier = try #require((picture.image as? PixelBuffer)?.dmaBufferIdentifier)
+                #expect(!surfaces.contains(identifier))
+            }
+        }
         // Its descriptors are closed when it goes.
         guard case .dmaBuffer(let buffer)? = kept.last?.backing else { return }
         let descriptor = buffer.planes[0].fileDescriptor
@@ -128,5 +142,14 @@ import VideoCodec
         let picture = try #require(decoded.first?.image as? PixelBuffer)
         #expect(picture.isInMemory)
         #expect(picture.format == .i420)
+    }
+}
+
+extension PixelBuffer {
+
+    /// Which GPU buffer a picture is in, if it's in one that says.
+    fileprivate var dmaBufferIdentifier: UInt64? {
+        guard case .dmaBuffer(let buffer) = backing else { return nil }
+        return buffer.identifier
     }
 }
