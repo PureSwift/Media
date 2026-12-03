@@ -13,11 +13,17 @@ private let codecs: [(AVCodecID, CodecType)] = [
     (AV_CODEC_ID_VP8, .vp8),
     (AV_CODEC_ID_VP9, .vp9),
     (AV_CODEC_ID_MPEG4, .mpeg4Video),
+    (AV_CODEC_ID_MPEG2VIDEO, .mpeg2Video),
+    (AV_CODEC_ID_MPEG1VIDEO, .mpeg1Video),
+    (AV_CODEC_ID_H263, .h263),
+    (AV_CODEC_ID_VC1, .vc1),
+    (AV_CODEC_ID_THEORA, .theora),
     (AV_CODEC_ID_MJPEG, .jpeg),
     (AV_CODEC_ID_PRORES, .proRes422),
     (AV_CODEC_ID_AAC, .aac),
     (AV_CODEC_ID_OPUS, .opus),
     (AV_CODEC_ID_MP3, .mp3),
+    (AV_CODEC_ID_MP2, .mp2),
     (AV_CODEC_ID_FLAC, .flac),
     (AV_CODEC_ID_VORBIS, .vorbis),
     (AV_CODEC_ID_AC3, .ac3),
@@ -49,8 +55,9 @@ func name(of codec: AVCodecID) -> String {
 
 extension FormatDescription {
 
-    /// A stream's format, from its codec parameters; nil for a codec this
-    /// library can't name, without a four-character tag of its own.
+    /// A stream's format, from its codec parameters, by libavcodec's codec,
+    /// not the file's tag for it; nil for a codec this library can't name,
+    /// without a four-character tag of its own.
     init?(parameters: UnsafePointer<AVCodecParameters>) {
         let p = parameters.pointee
         let configuration = p.extradata.map { Array(UnsafeBufferPointer(start: $0, count: Int(p.extradata_size))) } ?? []
@@ -59,7 +66,10 @@ extension FormatDescription {
         if pcm != nil { codec = .linearPCM }
         if codec == nil, p.codec_tag != 0 {
             // A tag's bytes are little-endian: its first character is the low byte.
-            codec = CodecType(rawValue: FourCharacterCode(rawValue: p.codec_tag.byteSwapped))
+            let tagged = CodecType(rawValue: FourCharacterCode(rawValue: p.codec_tag.byteSwapped))
+            // Not a tag this library gives another codec, as MP4 tags MPEG-2
+            // `mp4v`, like MPEG-4.
+            if !codecs.contains(where: { $0.1 == tagged }) { codec = tagged }
         }
         guard let codec else { return nil }
         switch p.codec_type {

@@ -6,7 +6,7 @@ import VideoCodec
 /// Converts YUV pictures to RGB, and scales them, with libswscale.
 @Suite struct PixelConverterTests {
 
-    /// An I420 or NV12 picture of one color, as Y, Cb and Cr.
+    /// An 8-bit picture of one color, as Y, Cb and Cr: NV12, or three planes.
     private func solid(_ format: PixelFormat, y: UInt8, cb: UInt8, cr: UInt8, color: ColorInfo = .bt709,
                        width: Int = 64, height: Int = 48) -> PixelBuffer {
         let picture = PixelBuffer(width: width, height: height, format: format, color: color)
@@ -77,6 +77,19 @@ import VideoCodec
         let large = PixelBuffer(width: 128, height: 96, format: .bgra8)
         try converter.convert(solid(.i420, y: 16, cb: 128, cr: 128), into: large)
         #expect(near(pixel(large, x: 127, y: 95), [0, 0, 0, 255]))
+    }
+
+    @Test func convertsFFmpegsOtherFormats() throws {
+        let converter = try PixelConverter(to: .rgba8)
+        let full = try #require(PixelFormat(ffmpegName: "yuv444p"))
+        #expect(near(pixel(try converter.convert(solid(full, y: 63, cb: 102, cr: 240))), [255, 0, 0, 255]))
+        // 10-bit samples, in the low bits of 16.
+        let deep = try #require(PixelFormat(ffmpegName: "yuv420p10le"))
+        let white = PixelBuffer(width: 64, height: 48, format: deep, color: .bt709)
+        for (plane, value) in [(0, UInt16(940)), (1, 512), (2, 512)] {
+            white.withMutablePlane(plane) { _ = $0.initializeMemory(as: UInt16.self, repeating: value.littleEndian) }
+        }
+        #expect(near(pixel(try converter.convert(white)), [255, 255, 255, 255]))
     }
 
     @Test func refusesWhatItCantConvert() throws {

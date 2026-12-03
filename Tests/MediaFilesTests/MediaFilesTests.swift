@@ -119,6 +119,32 @@ import VideoCodec
         }
     }
 
+    @Test func roundTripsMPEG2InMP4() throws {
+        // MP4 tags MPEG-2 `mp4v`, as it does MPEG-4: the codec is MPEG-2's all the same.
+        try roundTrip(fileName: "pictures.mp4", codec: .mpeg2Video)
+    }
+
+    @Test func readsTheFilesPixelAspectRatio() throws {
+        // The pictures' own pixels are square; the file's are twice as wide.
+        var (format, written) = try encoded(count: 2)
+        format.pixelAspectRatio = (2, 1)
+        for name in ["wide.mp4", "wide.mkv"] {
+            try withTemporaryFile(named: name) { path in
+                let writer = try MediaWriter(url: path)
+                let track = try writer.addTrack(.video(format), timescale: 30)
+                for sample in written { try writer.write(sample, to: track) }
+                try writer.finish()
+
+                guard case .video(let read)? = try MediaReader(url: path).tracks.first?.format else {
+                    Issue.record("the track is video")
+                    return
+                }
+                #expect(read.pixelAspectRatio == (2, 1), "\(name)")
+                #expect(read.displaySize == (Self.width * 2, Self.height), "\(name)")
+            }
+        }
+    }
+
     @Test func writesAndReadsPCM() throws {
         let format = AudioFormat.linearPCM(sampleRate: 8000, channelLayout: .stereo, layout: .int16)
         let frames = 800

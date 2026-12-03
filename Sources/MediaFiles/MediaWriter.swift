@@ -63,6 +63,8 @@ public final class MediaWriter {
         guard let stream = avformat_new_stream(context, nil) else { throw MediaFilesError.ffmpeg(cffmpeg_format_error_again()) }
         try check(avcodec_parameters_copy(stream.pointee.codecpar, parameters))
         stream.pointee.time_base = AVRational(num: 1, den: timescale)
+        // Matroska stores the stream's pixel aspect ratio, not the codec's.
+        stream.pointee.sample_aspect_ratio = parameters.pointee.sample_aspect_ratio
         if let language { av_dict_set(&stream.pointee.metadata, "language", language, 0) }
         if isDefault { stream.pointee.disposition |= AV_DISPOSITION_DEFAULT }
         timescales.append(timescale)
