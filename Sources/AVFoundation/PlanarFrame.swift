@@ -36,6 +36,7 @@ extension ExternalSurface.PlanarFrame {
             isFullRange: picture.color.range == .full,
             rowOrder: .topFirst,
             isOpaque: true,
+            identifier: buffer.identifier,
             release: { held.drop() }
         )
     }
