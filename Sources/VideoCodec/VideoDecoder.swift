@@ -79,8 +79,10 @@ public final class VideoDecoder {
 
     private var surfacePoolNumber: UInt64 = 0
 
-    /// How many pools of surfaces all decoders have numbered.
-    private static let surfacePools = Atomic<UInt64>(0)
+    /// How many pools of surfaces all decoders have numbered. 32 bits, the
+    /// number's share of a surface's identifier, and an atomic every machine
+    /// has: 32-bit ones have no 64-bit atomics.
+    private static let surfacePools = Atomic<UInt32>(0)
 
     /// A decoder for `format`'s codec, which starts from its configuration
     /// record.
@@ -334,7 +336,7 @@ public final class VideoDecoder {
             // surfaces have the numbers the last one's had.
             av_buffer_unref(&surfacePool)
             surfacePool = av_buffer_ref(frames)
-            surfacePoolNumber = Self.surfacePools.add(1, ordering: .relaxed).newValue
+            surfacePoolNumber = UInt64(Self.surfacePools.add(1, ordering: .relaxed).newValue)
         }
         guard surfacePool != nil else { return nil }
         return surfacePoolNumber << 32 | UInt64(cffmpeg_vaapi_surface(frame))
