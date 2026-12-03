@@ -1,6 +1,7 @@
 import CFFmpeg
 import MediaCore
 import PixelBuffers
+import Synchronization
 #if canImport(Glibc)
 import Glibc
 #elseif canImport(Musl)
@@ -72,6 +73,15 @@ public final class VideoDecoder {
     /// first sample's.
     private var timescale: Int32 = 0
 
+    /// The pool of surfaces the last hardware frame came from, held so
+    /// that no later pool is at its address, and its number.
+    private var surfacePool: UnsafeMutablePointer<AVBufferRef>?
+
+    private var surfacePoolNumber: UInt64 = 0
+
+    /// How many pools of surfaces all decoders have numbered.
+    private static let surfacePools = Atomic<UInt64>(0)
+
     /// A decoder for `format`'s codec, which starts from its configuration
     /// record.
     public init(format: VideoFormat, options: Options = Options()) throws {
@@ -92,6 +102,7 @@ public final class VideoDecoder {
     }
 
     deinit {
+        av_buffer_unref(&surfacePool)
         var context = context
         avcodec_free_context(&context)
         var packet: UnsafeMutablePointer<AVPacket>? = packet
@@ -305,9 +316,28 @@ public final class VideoDecoder {
             height: Int(frame.pointee.height),
             format: pixelFormat,
             color: ColorInfo(frame: frame),
-            dmaBuffer: DMABuffer(planes: planes, modifier: cffmpeg_drm_modifier(descriptor)),
+            dmaBuffer: DMABuffer(
+                planes: planes, modifier: cffmpeg_drm_modifier(descriptor), identifier: surfaceIdentifier(of: frame)
+            ),
             release: release
         )
+    }
+
+    /// A number for the surface a hardware frame is on, the same each time
+    /// the decoder draws into it and no other surface's, in any decoder:
+    /// the pool's number, then the surface's in its pool. `nil` for a frame
+    /// that isn't on a VA-API surface.
+    private func surfaceIdentifier(of frame: UnsafeMutablePointer<AVFrame>) -> UInt64? {
+        guard cffmpeg_frame_is_vaapi(frame) != 0, let frames = frame.pointee.hw_frames_ctx else { return nil }
+        if surfacePool?.pointee.data != frames.pointee.data {
+            // Another pool, as after the stream's size changes: its
+            // surfaces have the numbers the last one's had.
+            av_buffer_unref(&surfacePool)
+            surfacePool = av_buffer_ref(frames)
+            surfacePoolNumber = Self.surfacePools.add(1, ordering: .relaxed).newValue
+        }
+        guard surfacePool != nil else { return nil }
+        return surfacePoolNumber << 32 | UInt64(cffmpeg_vaapi_surface(frame))
     }
 
     /// A picture's sample buffer, timed and flagged as its frame.
