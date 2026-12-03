@@ -6,9 +6,9 @@ any platform Swift does.
 | Target | What it is |
 | --- | --- |
 | `MediaCore` | Media time and time ranges, media and codec types, color, format descriptions, and sample buffers: the values the other targets pass around. No dependencies. |
-| `PixelBuffers` | Pictures in memory or in GPU buffers shared as dma-bufs, in packed and planar formats (BGRA, RGBA, NV12, I420, P010, gray), with their color, and pools that reuse them. |
-| `VideoCodec` | Decoding coded video (H.264, HEVC, AV1, VP8, VP9, MPEG-4, JPEG, ProRes) to pixel buffers, and encoding pixel buffers, on FFmpeg's libavcodec; converting pictures between formats and sizes, on libswscale. |
-| `AudioCodec` | Decoding coded audio (AAC, Opus, MP3, FLAC, Vorbis, AC-3, E-AC-3, ALAC) to linear PCM in any layout, rate and channels, and encoding PCM, on libavcodec and libswresample. |
+| `PixelBuffers` | Pictures in memory or in GPU buffers shared as dma-bufs, in packed and planar formats (BGRA, RGBA, NV12, I420, P010, gray, and the rest of FFmpeg's in memory), with their color, and pools that reuse them. |
+| `VideoCodec` | Decoding coded video (H.264, HEVC, AV1, VP8, VP9, MPEG-4, MPEG-2, MPEG-1, H.263, VC-1, Theora, JPEG, ProRes) to pixel buffers, and encoding pixel buffers, on FFmpeg's libavcodec; converting pictures between formats and sizes, on libswscale. |
+| `AudioCodec` | Decoding coded audio (AAC, Opus, MP3, MP2, FLAC, Vorbis, AC-3, E-AC-3, ALAC) to linear PCM in any layout, rate and channels, and encoding PCM, on libavcodec and libswresample. |
 | `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
 | `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing and seeking. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses. |
@@ -59,7 +59,10 @@ let rest = try decoder.finish()
 ```
 
 A decoded picture's pixels are libavcodec's own frame, wrapped, not copied,
-and freed when the pixel buffer goes; its color and timing come with it.
+and freed when the pixel buffer goes; its color and timing come with it. A
+picture in a format this library has no name for, such as 4:4:4 or 10-bit
+4:2:0, comes in FFmpeg's (`PixelFormat(ffmpegName: "yuv444p")`), which
+`PixelConverter` converts like any other.
 `VideoEncoder` takes pixel buffers in presentation order and gives coded
 samples in decode order, with a `format` that holds the codec's
 configuration record, as a file's track needs.
@@ -123,7 +126,9 @@ try writer.finish()
 ```
 
 A sample read is libavformat's packet, wrapped, not copied. A sample written
-is copied, and libavformat interleaves the tracks.
+is copied, and libavformat interleaves the tracks. A track's codec is the one
+libavcodec finds, not the file's tag for it (MP4 tags MPEG-2 as MPEG-4), and
+its pixel aspect ratio is the file's, as an MP4's `pasp`, over the codec's.
 
 ## MediaPlayback
 
