@@ -123,6 +123,52 @@ import VideoCodec
         #expect(paused.seconds < 1)
     }
 
+    /// How much of the item plays in a second, measured over `span` of it.
+    private func speed(of player: AVPlayer, from start: Double, over span: Double) async -> Double? {
+        guard await eventually({ player.currentTime().seconds >= start }) else { return nil }
+        let (began, from) = (Date(), player.currentTime().seconds)
+        guard await eventually({ player.currentTime().seconds >= start + span }) else { return nil }
+        let (elapsed, to) = (Date().timeIntervalSince(began), player.currentTime().seconds)
+        return elapsed > 0 ? (to - from) / elapsed : nil
+    }
+
+    @Test func itPlaysAtARate() async throws {
+        let movie = try Movie()
+        let player = AVPlayer(url: movie.url)
+        #expect(player.defaultRate == 1)
+        #expect(player.rate == 0)
+
+        // Half as fast as the clock.
+        player.rate = 0.5
+        #expect(player.rate == 0.5)
+        #expect(player.timeControlStatus != .paused)
+        let slow = try #require(await speed(of: player, from: 0.1, over: 0.2))
+        #expect(slow > 0.3 && slow < 0.75, "\(slow) of its own rate")
+
+        // Twice as fast, from there, without a pause.
+        player.playImmediately(atRate: 2)
+        #expect(player.rate == 2)
+        let fast = try #require(await speed(of: player, from: 0.4, over: 0.4))
+        #expect(fast > 1.4 && fast < 2.8, "\(fast) of its own rate")
+
+        // Paused, it has no rate; played, the rate `play` plays at.
+        player.pause()
+        #expect(player.rate == 0)
+        player.defaultRate = 0.25
+        player.play()
+        #expect(player.rate == 0.25)
+        player.rate = 0
+        #expect(player.rate == 0)
+        #expect(player.timeControlStatus == .paused)
+
+        // Rates it can't play are brought to those it can.
+        player.rate = 16
+        #expect(player.rate == 4)
+        player.defaultRate = 0.01
+        #expect(player.defaultRate == 0.25)
+        player.pause()
+    }
+
     /// H.264 at a size a GPU decodes. With `MEDIA_TEST_VAAPI=1` it must be
     /// decoded on one, and published in the GPU's own buffers; without, in
     /// software where there's none.
