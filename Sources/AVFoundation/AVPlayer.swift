@@ -1,6 +1,7 @@
 import CacaoRender
 import CoreMedia
 import Foundation
+import MediaPlayback
 
 /// Plays an item: its pictures to a surface a `VideoPlayer` shows, in step
 /// with its sound, which goes to SDL's default playback device.
@@ -54,14 +55,20 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     /// The rate it plays at, when it plays, and the rate `play` plays at.
     private var playRate: Float = 1
     private var playDefaultRate: Float = 1
+    private var playVolume: Float = 1
+    private var playMuted = false
     private var endAction = ActionAtItemEnd.pause
     private var timeObservers: [TimeObserver] = []
     private var changeHandlers: [ObjectIdentifier: @Sendable () -> Void] = [:]
     /// The rate its observers were last told.
     private var toldRate: Float = 0
 
+    /// What the sound goes to, in place of SDL's device.
+    private let makeOutput: PlaybackSession.OutputMaker?
+
     /// Creates a player with no item.
     public override init() {
+        makeOutput = nil
         super.init()
     }
 
@@ -71,6 +78,16 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     public init(playerItem item: AVPlayerItem?) {
+        makeOutput = nil
+        super.init()
+        replaceCurrentItem(with: item)
+    }
+
+    /// Creates a player whose sound goes to what `audioOutput` makes, on
+    /// the player's thread, for each item, or nowhere when it makes
+    /// nothing: for a test to hear it.
+    package init(playerItem item: AVPlayerItem?, audioOutput: @escaping @Sendable () -> (any AudioOutput)?) {
+        makeOutput = audioOutput
         super.init()
         replaceCurrentItem(with: item)
     }
@@ -97,7 +114,10 @@ public class AVPlayer: NSObject, @unchecked Sendable {
             let playing = old?.isPlayRequested ?? wantsPlay
             wantsPlay = playing
             session = item.map {
-                PlaybackSession(item: $0, surface: surface, owner: self, wantsPlay: playing, rate: Double(playRate))
+                PlaybackSession(
+                    item: $0, surface: surface, owner: self, wantsPlay: playing, rate: Double(playRate),
+                    volume: Double(playVolume), isMuted: playMuted, makeOutput: makeOutput
+                )
             }
             for index in timeObservers.indices { timeObservers[index].last = nil }
             return (old, session)
@@ -153,6 +173,27 @@ public class AVPlayer: NSObject, @unchecked Sendable {
 
     private static func playable(_ rate: Float) -> Float {
         min(max(rate, rates.lowerBound), rates.upperBound)
+    }
+
+    /// How loud the sound plays: as the item has it at 1, the loudest,
+    /// down to silent at 0. A volume outside those is brought inside.
+    public var volume: Float {
+        get { locked { playVolume } }
+        set { setSound { playVolume = newValue.isNaN ? playVolume : min(max(newValue, 0), 1) } }
+    }
+
+    /// Whether the sound isn't heard, whatever the `volume`, which is kept.
+    public var isMuted: Bool {
+        get { locked { playMuted } }
+        set { setSound { playMuted = newValue } }
+    }
+
+    private func setSound(_ change: () -> Void) {
+        let (session, volume, muted) = locked {
+            change()
+            return (self.session, playVolume, playMuted)
+        }
+        session?.setVolume(Double(volume), isMuted: muted)
     }
 
     public var timeControlStatus: TimeControlStatus {
