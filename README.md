@@ -8,9 +8,9 @@ any platform Swift does.
 | `MediaCore` | Media time and time ranges, media and codec types, color, format descriptions, and sample buffers: the values the other targets pass around. No dependencies. |
 | `PixelBuffers` | Pictures in memory or in GPU buffers shared as dma-bufs, in packed and planar formats (BGRA, RGBA, NV12, I420, P010, gray, and the rest of FFmpeg's in memory), with their color, and pools that reuse them. |
 | `VideoCodec` | Decoding coded video (H.264, HEVC, AV1, VP8, VP9, MPEG-4, MPEG-2, MPEG-1, H.263, VC-1, Theora, JPEG, ProRes) to pixel buffers, and encoding pixel buffers, on FFmpeg's libavcodec; converting pictures between formats and sizes, on libswscale. |
-| `AudioCodec` | Decoding coded audio (AAC, Opus, MP3, MP2, FLAC, Vorbis, AC-3, E-AC-3, ALAC) to linear PCM in any layout, rate and channels, and encoding PCM, on libavcodec and libswresample. |
+| `AudioCodec` | Decoding coded audio (AAC, Opus, MP3, MP2, FLAC, Vorbis, AC-3, E-AC-3, ALAC) to linear PCM in any layout, rate and channels, encoding PCM, and playing PCM faster or slower at the same pitch, on libavcodec, libswresample and libavfilter. |
 | `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
-| `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing and seeking. |
+| `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses. |
 | `CoreMedia`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that play media: `CMTime`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
@@ -108,6 +108,15 @@ channels asked for, or the audio's own. The encoder takes PCM in buffers of
 any size and layout, and cuts it into the codec's frames; its `format` holds
 the magic cookie a file's track needs.
 
+`AudioTempo` makes interleaved float PCM last longer or shorter without
+changing its pitch, with libavfilter's atempo, from a quarter of its rate to
+four times:
+
+```swift
+let tempo = try AudioTempo(sampleRate: 48000, channelCount: 2, rate: 1.5)
+let faster = try tempo.process(pcm) // and tempo.finish(), at the end
+```
+
 ## MediaFiles
 
 ```swift
@@ -146,6 +155,14 @@ player.seek(to: MediaTime(value: 30, timescale: 1))
 sound queued, and returns the latest picture due. Time follows the sound the
 output reports played, or the host's clock when there's no sound, or once
 it ends.
+
+`setRate` plays from a quarter of the media's own rate to four times it,
+while playing or paused. The sound keeps its pitch, and what was queued at
+the old rate is queued again at the new one, so the change is heard at once:
+
+```swift
+try player.setRate(1.5)
+```
 
 Pictures are decoded in software unless the player's options say otherwise;
 on Linux, a player can decode on VA-API, as a `VideoDecoder` does:
@@ -188,8 +205,10 @@ without copying; where the compositor can't import them, the player goes back
 to copying each into memory and converting it.
 
 Unlike Apple's, there is no key-value observing (use a periodic time observer
-and the item's `didPlayToEndTimeNotification`), an item plays at its own rate
-only, seeks are always exact, and `play` at an item's end starts it again.
+and the item's `didPlayToEndTimeNotification`), seeks are always exact, and
+`play` at an item's end starts it again. An item plays at a quarter of its
+own rate to four times it (`rate`, `defaultRate`, `playImmediately(atRate:)`),
+its sound at the same pitch; there's no playing backward.
 
 ## Building
 
@@ -207,8 +226,8 @@ and FreeType (`libcairo2-dev libfontconfig-dev libfreetype-dev`).
 
 `VideoCodec` needs FFmpeg's libavcodec, libavutil and libswscale (7 or later)
 where pkg-config finds them, `MediaFiles` libavformat too, `AudioCodec`
-libswresample, and `MediaSDL` SDL 3: `apt install libavcodec-dev libavformat-dev libavutil-dev
-libswscale-dev libswresample-dev libsdl3-dev` on Debian and Ubuntu (SDL 3.2 or later),
+libswresample and libavfilter, and `MediaSDL` SDL 3: `apt install libavcodec-dev libavformat-dev libavutil-dev
+libswscale-dev libswresample-dev libavfilter-dev libsdl3-dev` on Debian and Ubuntu (SDL 3.2 or later),
 `brew install ffmpeg sdl3` on macOS. Without root, Debian's packages
 can be unpacked instead (`apt-get download libavcodec-dev libavformat-dev
 libavutil-dev libswresample-dev`, then `dpkg -x` each), with `PKG_CONFIG_PATH` set to their
