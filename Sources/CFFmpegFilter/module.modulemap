@@ -1,0 +1,6 @@
+module CFFmpegFilter [system] {
+    header "shim.h"
+    link "avfilter"
+    link "avutil"
+    export *
+}
