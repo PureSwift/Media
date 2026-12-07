@@ -10,8 +10,9 @@ import Foundation
 /// There is no key-value observing: a periodic time observer tells where
 /// playback is, and the item's notifications when it ends.
 ///
-/// Unlike Apple's, an item plays at its own rate only, and `play` at its
-/// end starts it again from the beginning.
+/// An item plays at a quarter of its own rate to four times it, its sound
+/// at the same pitch. Unlike Apple's, `play` at an item's end starts it
+/// again from the beginning.
 public class AVPlayer: NSObject, @unchecked Sendable {
 
     public enum Status: Int, Hashable, Sendable {
@@ -44,6 +45,9 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     private var session: PlaybackSession?
     /// Whether to play, while there's no item to.
     private var wantsPlay = false
+    /// The rate it plays at, when it plays, and the rate `play` plays at.
+    private var playRate: Float = 1
+    private var playDefaultRate: Float = 1
     private var endAction = ActionAtItemEnd.pause
     private var timeObservers: [TimeObserver] = []
     private var changeHandlers: [ObjectIdentifier: @Sendable () -> Void] = [:]
@@ -84,7 +88,9 @@ public class AVPlayer: NSObject, @unchecked Sendable {
             let old = session
             let playing = old?.isPlayRequested ?? wantsPlay
             wantsPlay = playing
-            session = item.map { PlaybackSession(item: $0, surface: surface, owner: self, wantsPlay: playing) }
+            session = item.map {
+                PlaybackSession(item: $0, surface: surface, owner: self, wantsPlay: playing, rate: Double(playRate))
+            }
             for index in timeObservers.indices { timeObservers[index].last = nil }
             return (old, session)
         }
@@ -105,19 +111,40 @@ public class AVPlayer: NSObject, @unchecked Sendable {
 
     // MARK: Playing
 
+    /// Plays at `defaultRate`.
     public func play() {
-        setPlaying(true)
+        setPlaying(true, atRate: defaultRate)
+    }
+
+    /// Plays at `rate` times the item's own rate, now.
+    public func playImmediately(atRate rate: Float) {
+        setPlaying(true, atRate: rate)
     }
 
     public func pause() {
         setPlaying(false)
     }
 
-    /// 1 while playing, or asked to, and 0 while paused. Any rate above
-    /// zero plays at the item's own.
+    /// The rate it plays at while playing, or asked to, where 1 is the
+    /// item's own, and 0 while paused. Setting a rate above zero plays at
+    /// it, brought within `AVPlayer.rates`, and zero pauses: there's no
+    /// playing backward.
     public var rate: Float {
-        get { isPlayRequested ? 1 : 0 }
-        set { setPlaying(newValue > 0) }
+        get { locked { (session?.isPlayRequested ?? wantsPlay) ? playRate : 0 } }
+        set { newValue > 0 ? setPlaying(true, atRate: newValue) : setPlaying(false) }
+    }
+
+    /// The rate `play` plays at: 1, the item's own, unless set.
+    public var defaultRate: Float {
+        get { locked { playDefaultRate } }
+        set { locked { playDefaultRate = AVPlayer.playable(newValue) } }
+    }
+
+    /// The rates an item plays at: a quarter of its own, to four times.
+    public static let rates: ClosedRange<Float> = 0.25...4
+
+    private static func playable(_ rate: Float) -> Float {
+        min(max(rate, rates.lowerBound), rates.upperBound)
     }
 
     public var timeControlStatus: TimeControlStatus {
@@ -136,11 +163,13 @@ public class AVPlayer: NSObject, @unchecked Sendable {
         locked { session?.isPlayRequested ?? wantsPlay }
     }
 
-    private func setPlaying(_ playing: Bool) {
-        let session: PlaybackSession? = locked {
+    private func setPlaying(_ playing: Bool, atRate rate: Float? = nil) {
+        let (session, playRate): (PlaybackSession?, Float) = locked {
             wantsPlay = playing
-            return self.session
+            if let rate { self.playRate = AVPlayer.playable(rate) }
+            return (self.session, self.playRate)
         }
+        if rate != nil { session?.setRate(Double(playRate)) }
         session?.setPlaying(playing)
         notifyChange()
     }
