@@ -8,7 +8,8 @@ import Foundation
 /// The item is opened, read and decoded on a thread of the player's, so
 /// nothing here waits for it, and all of it may be called from any thread.
 /// There is no key-value observing: a periodic time observer tells where
-/// playback is, and the item's notifications when it ends.
+/// playback is, the item's notifications when it ends, and the streams of
+/// updates what the player is doing as it changes.
 ///
 /// An item plays at a quarter of its own rate to four times it, its sound
 /// at the same pitch. Unlike Apple's, `play` at an item's end starts it
@@ -36,6 +37,11 @@ public class AVPlayer: NSObject, @unchecked Sendable {
         case none = 2
     }
 
+    /// Posted, with the player as its object, when `rate` has changed:
+    /// from the thread that changed it, or the player's own when the item
+    /// ended or failed.
+    public static let rateDidChangeNotification = Notification.Name("AVPlayerRateDidChangeNotification")
+
     /// Where the item's pictures are published, for a view to show.
     package let surface = ExternalSurface()
 
@@ -51,6 +57,8 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     private var endAction = ActionAtItemEnd.pause
     private var timeObservers: [TimeObserver] = []
     private var changeHandlers: [ObjectIdentifier: @Sendable () -> Void] = [:]
+    /// The rate its observers were last told.
+    private var toldRate: Float = 0
 
     /// Creates a player with no item.
     public override init() {
@@ -312,6 +320,10 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     /// goes away: what a view shows the player with, in place of key-value
     /// observing.
     package func observeChanges(_ handler: @escaping @Sendable () -> Void) -> AnyObject {
+        observation(of: handler)
+    }
+
+    private func observation(of handler: @escaping @Sendable () -> Void) -> ChangeObservation {
         let observation = ChangeObservation { [weak self] observation in
             guard let self else { return }
             self.locked { self.changeHandlers[ObjectIdentifier(observation)] = nil }
@@ -334,8 +346,51 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     private func notifyChange() {
-        let handlers = locked { Array(changeHandlers.values) }
+        let (handlers, rateChanged): ([@Sendable () -> Void], Bool) = locked {
+            let rate = (session?.isPlayRequested ?? wantsPlay) ? playRate : 0
+            defer { toldRate = rate }
+            return (Array(changeHandlers.values), rate != toldRate)
+        }
         handlers.forEach { $0() }
+        if rateChanged {
+            NotificationCenter.default.post(name: AVPlayer.rateDidChangeNotification, object: self)
+        }
+    }
+
+    // MARK: Updates
+
+    /// Whether it's playing, paused or waiting to play: as it is now, then
+    /// each time it changes, until the player goes away.
+    public var timeControlStatusUpdates: AsyncStream<TimeControlStatus> {
+        updates { $0.timeControlStatus }
+    }
+
+    /// The `rate`: as it is now, then each time it changes, as when the
+    /// item ends, until the player goes away.
+    public var rateUpdates: AsyncStream<Float> {
+        updates { $0.rate }
+    }
+
+    /// The `currentItem`: as it is now, then each time it's replaced, until
+    /// the player goes away.
+    public var currentItemUpdates: AsyncStream<AVPlayerItem?> {
+        updates { $0.currentItem }
+    }
+
+    private func updates<Value: Equatable & Sendable>(
+        of value: @escaping @Sendable (AVPlayer) -> Value
+    ) -> AsyncStream<Value> {
+        let (stream, continuation) = AsyncStream<Value>.makeStream()
+        let feed = UpdateFeed(continuation)
+        // The stream doesn't keep the player; the player keeps the feed,
+        // until the stream is done with.
+        let observation = observation { [weak self] in
+            guard let self else { return }
+            feed.send { value(self) }
+        }
+        continuation.onTermination = { _ in _ = observation }
+        feed.send { value(self) }
+        return stream
     }
 
     private func locked<Result>(_ body: () -> Result) -> Result {
