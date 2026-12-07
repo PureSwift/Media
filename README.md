@@ -156,6 +156,11 @@ sound queued, and returns the latest picture due. Time follows the sound the
 output reports played, or the host's clock when there's no sound, or once
 it ends.
 
+`seek(to:)` shows the picture at its time exactly, decoding from the
+keyframe before it. `seek(to:toleranceBefore:)` starts at that keyframe
+instead, where it's within the tolerance, and `currentTime` is then where it
+landed.
+
 `setRate` plays from a quarter of the media's own rate to four times it,
 while playing or paused. The sound keeps its pitch, and what was queued at
 the old rate is queued again at the new one, so the change is heard at once:
@@ -205,8 +210,11 @@ without copying; where the compositor can't import them, the player goes back
 to copying each into memory and converting it.
 
 Unlike Apple's, there is no key-value observing (use a periodic time observer
-and the item's `didPlayToEndTimeNotification`), seeks are always exact, and
-`play` at an item's end starts it again. An item plays at a quarter of its
+and the item's `didPlayToEndTimeNotification`), `seek(to:)` is exact, and
+`play` at an item's end starts it again. A seek given a `toleranceBefore`
+lands on the keyframe at or before its time when that's within the
+tolerance, which is sooner done, as scrubbing wants; none lands after its
+time. An item plays at a quarter of its
 own rate to four times it (`rate`, `defaultRate`, `playImmediately(atRate:)`),
 its sound at the same pitch; there's no playing backward.
 
