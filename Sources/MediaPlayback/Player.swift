@@ -99,6 +99,13 @@ public final class Player {
 
     private var endOfFile = false
 
+    /// After a seek that may land early: how much earlier than asked, until
+    /// the first picture's sample is read and says where the keyframe is.
+    private var landing: MediaTime?
+
+    /// Sound read while a seek's landing isn't known yet, still coded.
+    private var heldSound: [SampleBuffer] = []
+
     /// The rates it plays at: a quarter of the media's own, to four times.
     public static let rates: ClosedRange<Double> = AudioTempo.rates
 
@@ -238,7 +245,21 @@ public final class Player {
     /// Moves to `time`: the next `update` shows the picture then, and sound
     /// plays from there.
     public func seek(to time: MediaTime) {
+        seek(to: time, toleranceBefore: .zero)
+    }
+
+    /// Moves to `time`, or as much as `toleranceBefore` earlier where that
+    /// is sooner done: to the keyframe at or before `time`, when it's within
+    /// the tolerance, which decodes one picture where an exact seek decodes
+    /// every picture from the keyframe on. `currentTime` is `time` until the
+    /// next `update`, which finds the keyframe, and then where it landed.
+    ///
+    /// With no pictures, or a tolerance of zero, it moves to `time` exactly.
+    public func seek(to time: MediaTime, toleranceBefore: MediaTime) {
         let target = max(time, .zero)
+        let mayLandEarly = videoDecoder != nil && (toleranceBefore == .positiveInfinity || (toleranceBefore.isNumeric && toleranceBefore > .zero))
+        landing = mayLandEarly ? toleranceBefore : nil
+        heldSound = []
         try? reader.seek(to: target)
         videoDecoder?.reset()
         audioDecoder?.reset()
@@ -312,6 +333,13 @@ public final class Player {
     private func readSample() throws {
         guard let (track, sample) = try reader.nextSample() else {
             endOfFile = true
+            if landing != nil, let audioDecoder {
+                // No picture came after the seek: the sound, from where it
+                // was asked for.
+                landing = nil
+                for held in heldSound { try enqueue(audioDecoder.decode(held)) }
+                heldSound = []
+            }
             if let videoDecoder { add(try videoDecoder.finish()) }
             if let audioDecoder {
                 try enqueue(audioDecoder.finish())
@@ -320,10 +348,37 @@ public final class Player {
             return
         }
         if track == videoTrack?.id, let videoDecoder {
+            if let tolerance = landing {
+                // The keyframe the file was sought to: playback starts
+                // there, where that's near enough.
+                landing = nil
+                land(at: sample.presentationTime, within: tolerance)
+                if let audioDecoder {
+                    for held in heldSound { try enqueue(audioDecoder.decode(held)) }
+                }
+                heldSound = []
+            }
             add(try videoDecoder.decode(sample))
         } else if track == audioTrack?.id, let audioDecoder {
+            guard landing == nil else {
+                // Where the sound starts isn't known yet.
+                heldSound.append(sample)
+                return
+            }
             try enqueue(audioDecoder.decode(sample))
         }
+    }
+
+    /// Starts playback at a seek's keyframe, not where the seek asked for,
+    /// when the keyframe is before that by no more than the tolerance.
+    private func land(at keyframe: MediaTime, within tolerance: MediaTime) {
+        guard keyframe.isNumeric, keyframe < startTime else { return }
+        let keyframe = max(keyframe, .zero)
+        guard tolerance == .positiveInfinity || startTime - keyframe <= tolerance else { return }
+        startTime = keyframe
+        audioEnd = keyframe
+        audioOrigin = keyframe
+        position = keyframe
     }
 
     /// Pictures decoded, less those already passed.
