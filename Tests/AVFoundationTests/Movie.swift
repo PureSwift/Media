@@ -7,25 +7,71 @@ import VideoCodec
 /// A second of video in a Matroska file of its own: 30 pictures a second,
 /// 64 by 32 unless told, each a flat gray whose luma is eight times its
 /// number. MPEG-4 unless told; it throws for a codec with no encoder here.
+///
+/// Given colors, every picture is the same instead: an upright stripe of
+/// each, side by side, in the matrix and range the movie says it's in.
 final class Movie {
+
+    /// A color as video has it: luma, and the two differences from it.
+    struct YUV: Hashable, Sendable {
+        var y: UInt8
+        var u: UInt8
+        var v: UInt8
+    }
+
+    /// Colors far from gray, which each matrix makes another RGB of, with a
+    /// gray and the two ends of video's range.
+    static let stripes = [
+        YUV(y: 81, u: 90, v: 240), YUV(y: 145, u: 54, v: 34), YUV(y: 41, u: 240, v: 110),
+        YUV(y: 126, u: 128, v: 128), YUV(y: 16, u: 128, v: 128), YUV(y: 235, u: 128, v: 128),
+    ]
+
+    /// A picture of stripes, as the movie's are before they're encoded.
+    static func picture(of stripes: [YUV], width: Int, height: Int, color: ColorInfo) -> PixelBuffer {
+        let picture = PixelBuffer(width: width, height: height, format: .i420, color: color)
+        for (index, plane) in picture.planes.enumerated() {
+            picture.withMutablePlane(index) { bytes in
+                for row in 0..<plane.height {
+                    for column in 0..<plane.width {
+                        let stripe = stripes[min(column * stripes.count / plane.width, stripes.count - 1)]
+                        bytes[row * plane.bytesPerRow + column] = [stripe.y, stripe.u, stripe.v][index]
+                    }
+                }
+            }
+        }
+        return picture
+    }
+
+    /// Where a stripe's middle is, across a picture so wide.
+    static func middle(ofStripe index: Int, of count: Int, width: Int) -> Int {
+        (index * 2 + 1) * width / (count * 2)
+    }
 
     let url: URL
 
     private let directory: URL
 
-    init(codec: CodecType = .mpeg4Video, width: Int = 64, height: Int = 32) throws {
+    init(
+        codec: CodecType = .mpeg4Video, width: Int = 64, height: Int = 32,
+        color: ColorInfo = .bt709, stripes: [YUV]? = nil
+    ) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("AVFoundationTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         url = directory.appendingPathComponent("movie.mkv")
 
         let encoder = try VideoEncoder(settings: VideoEncoder.Settings(
-            codec: codec, width: width, height: height, timescale: 30, keyframeInterval: 5
+            codec: codec, width: width, height: height, timescale: 30, color: color, keyframeInterval: 5
         ))
         var samples: [SampleBuffer] = []
         for index in 0..<30 {
-            let picture = PixelBuffer(width: width, height: height, format: .i420)
-            picture.withMutablePlane(0) { luma in
-                _ = luma.initializeMemory(as: UInt8.self, repeating: UInt8(index * 8))
+            let picture: PixelBuffer
+            if let stripes {
+                picture = Movie.picture(of: stripes, width: width, height: height, color: color)
+            } else {
+                picture = PixelBuffer(width: width, height: height, format: .i420)
+                picture.withMutablePlane(0) { luma in
+                    _ = luma.initializeMemory(as: UInt8.self, repeating: UInt8(index * 8))
+                }
             }
             samples += try encoder.encode(picture, presentationTime: MediaTime(value: Int64(index), timescale: 30), keyframe: index % 5 == 0)
         }
