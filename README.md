@@ -169,6 +169,9 @@ the old rate is queued again at the new one, so the change is heard at once:
 try player.setRate(1.5)
 ```
 
+`volume`, from 0 to 1, and `isMuted` set the output's `gain`, which it applies
+as it plays, so a change is heard at once; SDL's stream has one.
+
 Pictures are decoded in software unless the player's options say otherwise;
 on Linux, a player can decode on VA-API, as a `VideoDecoder` does:
 
@@ -228,7 +231,8 @@ lands on the keyframe at or before its time when that's within the
 tolerance, which is sooner done, as scrubbing wants; none lands after its
 time. An item plays at a quarter of its
 own rate to four times it (`rate`, `defaultRate`, `playImmediately(atRate:)`),
-its sound at the same pitch; there's no playing backward.
+its sound at the same pitch; there's no playing backward. `volume` and
+`isMuted` are kept from one item to the next.
 
 ## Building
 
