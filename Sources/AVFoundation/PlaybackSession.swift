@@ -31,7 +31,7 @@ internal final class PlaybackSession: @unchecked Sendable {
     private var isCancelled = false
     private var wantsPlay: Bool
     private var rate: Double
-    private var seeks: [(time: CMTime, handler: SeekHandler?)] = []
+    private var seeks: [(time: CMTime, toleranceBefore: CMTime, handler: SeekHandler?)] = []
 
     /// How long the thread sleeps between looks at the clock while playing.
     private static let tick: TimeInterval = 0.004
@@ -81,11 +81,13 @@ internal final class PlaybackSession: @unchecked Sendable {
         condition.unlock()
     }
 
-    func seek(to time: CMTime, handler: SeekHandler?) {
+    /// Moves to `time`, or up to `toleranceBefore` earlier, where a
+    /// keyframe is.
+    func seek(to time: CMTime, toleranceBefore: CMTime = .zero, handler: SeekHandler?) {
         condition.lock()
         let cancelled = isCancelled
         if !cancelled {
-            seeks.append((time, handler))
+            seeks.append((time, toleranceBefore, handler))
             condition.signal()
         }
         condition.unlock()
@@ -210,7 +212,7 @@ internal final class PlaybackSession: @unchecked Sendable {
             // Only the last of several seeks is made.
             pending.dropLast().forEach { $0.handler?(false) }
             if let seek = pending.last {
-                player.seek(to: seek.time)
+                player.seek(to: seek.time, toleranceBefore: seek.toleranceBefore)
             }
             let changed = wants != isPlaying
             if changed {
