@@ -7,8 +7,8 @@ import Foundation
 /// An item is opened by the player it's given to, on the player's thread,
 /// so its values are unknown until its `status` is `.readyToPlay`. They
 /// may be read from any thread. There is no key-value observing here: a
-/// player's periodic time observer, or the notifications below, tell when
-/// they change.
+/// player's periodic time observer, the notifications below, or
+/// `statusUpdates` tell when they change.
 public class AVPlayerItem: NSObject, @unchecked Sendable {
 
     public enum Status: Int, Hashable, Sendable {
@@ -45,6 +45,9 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
 
     /// The player that has it: an item plays in one player only.
     private var owner: ObjectIdentifier?
+
+    /// Those told its status.
+    private var statusFeeds: [ObjectIdentifier: UpdateFeed<Status>] = [:]
 
     public init(asset: AVAsset) {
         self.asset = asset
@@ -94,8 +97,32 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
     /// The player's: what it found, or where it is.
     package func update(_ body: (inout State) -> Void) {
         lock.lock()
-        defer { lock.unlock() }
+        let old = state.status
         body(&state)
+        let feeds = state.status == old ? [] : Array(statusFeeds.values)
+        lock.unlock()
+        feeds.forEach { feed in feed.send { status } }
+    }
+
+    /// The `status`: as it is now, then each time it changes, until the
+    /// item goes away.
+    public var statusUpdates: AsyncStream<Status> {
+        let (stream, continuation) = AsyncStream<Status>.makeStream()
+        let feed = UpdateFeed(continuation)
+        let identifier = ObjectIdentifier(feed)
+        lock.lock()
+        statusFeeds[identifier] = feed
+        lock.unlock()
+        continuation.onTermination = { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock()
+            let feed = self.statusFeeds.removeValue(forKey: identifier)
+            self.lock.unlock()
+            // Let go of outside the lock.
+            _ = feed
+        }
+        feed.send { status }
+        return stream
     }
 
     /// The player's: takes the item, unless another player has it.
