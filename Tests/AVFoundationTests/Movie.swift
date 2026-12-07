@@ -1,6 +1,8 @@
+import AudioCodec
 import Foundation
 import MediaCore
 import MediaFiles
+import MediaPlayback
 import PixelBuffers
 import VideoCodec
 
@@ -12,6 +14,8 @@ import VideoCodec
 ///
 /// Given colors, every picture is the same instead: an upright stripe of
 /// each, side by side, in the matrix and range the movie says it's in.
+///
+/// With sound, where told: a second of a tone in stereo, as AAC.
 final class Movie {
 
     /// A color as video has it: luma, and the two differences from it.
@@ -55,7 +59,8 @@ final class Movie {
 
     init(
         codec: CodecType = .mpeg4Video, width: Int = 64, height: Int = 32,
-        color: ColorInfo = .bt709, stripes: [YUV]? = nil, onlyTheMiddleChanges: Bool = false
+        color: ColorInfo = .bt709, stripes: [YUV]? = nil, onlyTheMiddleChanges: Bool = false,
+        sound: Bool = false
     ) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("AVFoundationTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -94,13 +99,40 @@ final class Movie {
 
         let writer = try MediaWriter(url: url.path)
         let track = try writer.addTrack(.video(encoder.format), timescale: 30)
+        var packets: [SampleBuffer] = []
+        var soundTrack = 0
+        if sound {
+            let encoder = try AudioEncoder(settings: AudioEncoder.Settings(codec: .aac, sampleRate: 48000, channelLayout: .stereo))
+            let pcm = AudioFormat.linearPCM(sampleRate: 48000, channelLayout: .stereo, layout: .float32)
+            for chunk in 0..<10 {
+                var bytes: [UInt8] = []
+                for frame in 0..<4800 {
+                    let value = Float(Movie.loudness * sin(Double(chunk * 4800 + frame) * 0.05))
+                    withUnsafeBytes(of: value.bitPattern.littleEndian) { bytes += $0; bytes += $0 }
+                }
+                packets += try encoder.encode(SampleBuffer(
+                    content: .data(BlockBuffer(bytes: bytes)), format: .audio(pcm),
+                    timing: SampleTiming(presentationTime: MediaTime(value: Int64(chunk * 4800), timescale: 48000)),
+                    sampleCount: 4800, flags: .sync
+                ))
+            }
+            packets += try encoder.finish()
+            // AAC's priming packet is timed before zero, which Matroska
+            // can't keep: libavformat would move everything later to fit.
+            packets.removeAll { $0.presentationTime < .zero }
+            soundTrack = try writer.addTrack(.audio(encoder.format), timescale: 48000)
+        }
         for sample in samples { try writer.write(sample, to: track) }
+        for packet in packets { try writer.write(packet, to: soundTrack) }
         try writer.finish()
     }
 
     deinit {
         try? FileManager.default.removeItem(at: directory)
     }
+
+    /// How loud the tone is at its loudest, of 1.
+    static let loudness = 0.3
 
     /// The gray a picture is shown as: its luma, from video range.
     static func gray(ofFrame index: Int) -> Int {
@@ -144,4 +176,85 @@ func eventually(
         try? await Task.sleep(nanoseconds: 2_000_000)
     }
     return true
+}
+
+/// Takes a player's sound in place of a device: plays it nowhere, as fast
+/// as a device would, and keeps how much it was given, and how loud.
+final class HeardOutput: AudioOutput, @unchecked Sendable {
+
+    private let lock = NSLock()
+
+    private var format: AudioFormat?
+    private var queued: Double = 0
+    private var drained = Date()
+    private var paused = true
+    private var loudness: Double = 1
+    private var given: Double = 0
+    private var loudest: Float = 0
+
+    /// How many seconds of sound it has played, or has still to.
+    var seconds: Double {
+        lock.withLock { given }
+    }
+
+    /// The loudest sample it was given, before its gain.
+    var peak: Float {
+        lock.withLock { loudest }
+    }
+
+    func open(_ format: AudioFormat) throws {
+        lock.withLock { self.format = format }
+    }
+
+    func enqueue(_ pcm: SampleBuffer) throws {
+        lock.withLock {
+            drain()
+            queued += pcm.duration.seconds
+            given += pcm.duration.seconds
+            pcm.data?.withUnsafeBytes { bytes in
+                for offset in stride(from: 0, to: bytes.count - 3, by: 4) {
+                    let sample = Float(bitPattern: UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+                    loudest = max(loudest, abs(sample))
+                }
+            }
+        }
+    }
+
+    var queuedDuration: MediaTime {
+        lock.withLock {
+            drain()
+            return MediaTime(seconds: queued, timescale: 48000)
+        }
+    }
+
+    var isPaused: Bool {
+        get { lock.withLock { paused } }
+        set {
+            lock.withLock {
+                drain()
+                paused = newValue
+            }
+        }
+    }
+
+    var gain: Double {
+        get { lock.withLock { loudness } }
+        set { lock.withLock { loudness = newValue } }
+    }
+
+    /// What's dropped wasn't played: not counted.
+    func flush() {
+        lock.withLock {
+            drain()
+            given -= queued
+            queued = 0
+        }
+    }
+
+    /// Plays what's queued for as long as it's been since it last did.
+    private func drain() {
+        let now = Date()
+        if !paused { queued = max(0, queued - now.timeIntervalSince(drained)) }
+        drained = now
+    }
 }
