@@ -113,5 +113,21 @@ import Testing
         let held = player.currentTime
         Thread.sleep(forTimeInterval: 0.15)
         #expect(player.currentTime == held)
+
+        // At twice the rate, the device takes half as much sound for the
+        // same of the file: no more than twice the time that has passed,
+        // and the device's own buffer.
+        try player.setRate(2)
+        #expect(abs(player.currentTime.seconds - held.seconds) < 0.02)
+        player.play()
+        let resumed = Date()
+        while player.currentTime.seconds <= held.seconds + 0.6, Date().timeIntervalSince(resumed) < 3 {
+            Thread.sleep(forTimeInterval: 0.02)
+            try player.update()
+        }
+        let advanced = player.currentTime.seconds - held.seconds
+        #expect(advanced > 0.6)
+        #expect(advanced <= 2 * Date().timeIntervalSince(resumed) + 0.2)
+        player.pause()
     }
 }
