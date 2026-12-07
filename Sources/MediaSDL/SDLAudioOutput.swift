@@ -47,6 +47,8 @@ public final class SDLAudioOutput: AudioOutput {
 
     private var paused = true
 
+    private var loudness: Double = 1
+
     /// An output on `device`, SDL's default playback device unless told,
     /// once opened. SDL's audio is started by the first output, and left
     /// running when outputs go.
@@ -101,6 +103,7 @@ public final class SDLAudioOutput: AudioOutput {
         self.format = format
         self.bytesPerFrame = format.bytesPerFrame ?? 0
         self.paused = true
+        SDL_SetAudioStreamGain(stream, Float(loudness))
     }
 
     public func enqueue(_ pcm: SampleBuffer) throws {
@@ -126,6 +129,16 @@ public final class SDLAudioOutput: AudioOutput {
             } else {
                 SDL_ResumeAudioStreamDevice(stream)
             }
+        }
+    }
+
+    /// The stream's gain, which SDL applies as it plays.
+    public var gain: Double {
+        get { loudness }
+        set {
+            loudness = max(newValue, 0)
+            guard let stream else { return }
+            SDL_SetAudioStreamGain(stream, Float(loudness))
         }
     }
 
