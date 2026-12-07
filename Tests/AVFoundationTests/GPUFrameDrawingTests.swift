@@ -12,7 +12,9 @@ import VideoCodec
 /// GPU's own buffers, and read back: the whole of the path that copies
 /// nothing, which needs a GPU that decodes with VA-API and an EGL that
 /// imports its buffers. It runs with `MEDIA_TEST_VAAPI=1` only, on SDL's
-/// offscreen video driver unless the environment names another.
+/// offscreen video driver unless the environment names another: on a
+/// display (`SDL_VIDEO_DRIVER=wayland`), its window is shown, and each
+/// picture put on it.
 @MainActor
 @Suite(.serialized) struct GPUFrameDrawingTests {
 
@@ -28,8 +30,7 @@ import VideoCodec
         // SDL_INIT_VIDEO.
         try #require(SDL_InitSubSystem(SDL_InitFlags(0x20)), "\(String(cString: SDL_GetError()))")
         defer { SDL_QuitSubSystem(SDL_InitFlags(0x20)) }
-        // SDL_WINDOW_OPENGL and SDL_WINDOW_HIDDEN.
-        let window = try #require(SDL_CreateWindow("Media", 320, 240, SDL_WindowFlags(0x2 | 0x8)), "\(String(cString: SDL_GetError()))")
+        let window = try #require(SDL_CreateWindow("Media", 320, 240, windowFlags), "\(String(cString: SDL_GetError()))")
         defer { SDL_DestroyWindow(window) }
         // The renderer that imports dma-bufs.
         let renderer = try #require(SDL_CreateRenderer(window, "opengles2"), "\(String(cString: SDL_GetError()))")
@@ -121,7 +122,7 @@ import VideoCodec
         try #require(SDL_InitSubSystem(SDL_InitFlags(0x20)), "\(String(cString: SDL_GetError()))")
         defer { SDL_QuitSubSystem(SDL_InitFlags(0x20)) }
         let window = try #require(
-            SDL_CreateWindow("Media", Int32(width), Int32(height), SDL_WindowFlags(0x2 | 0x8)), "\(String(cString: SDL_GetError()))"
+            SDL_CreateWindow("Media", Int32(width), Int32(height), windowFlags), "\(String(cString: SDL_GetError()))"
         )
         defer { SDL_DestroyWindow(window) }
         let renderer = try #require(SDL_CreateRenderer(window, "opengles2"), "\(String(cString: SDL_GetError()))")
@@ -161,6 +162,23 @@ import VideoCodec
                 )
             }
         }
+        show(renderer)
+    }
+
+    /// Whether SDL has a display to show a window on, not its offscreen
+    /// driver.
+    private var hasDisplay: Bool {
+        SDL_GetCurrentVideoDriver().map { String(cString: $0) != "offscreen" } ?? false
+    }
+
+    /// SDL_WINDOW_OPENGL, and SDL_WINDOW_HIDDEN where there's no display.
+    private var windowFlags: SDL_WindowFlags {
+        SDL_WindowFlags(hasDisplay ? 0x2 : 0x2 | 0x8)
+    }
+
+    /// Puts what was drawn, and has been read back, on the display.
+    private func show(_ renderer: OpaquePointer) {
+        if hasDisplay { SDL_RenderPresent(renderer) }
     }
 
     /// Waits away from the GL context. A test doesn't keep to one thread,
@@ -183,7 +201,9 @@ import VideoCodec
         defer { SDL_DestroySurface(pixels) }
         let base = try #require(pixels.pointee.pixels)
         let offset = Int(pixels.pointee.h) / 2 * Int(pixels.pointee.pitch) + Int(pixels.pointee.w) / 2 * 4
-        return Int(base.load(fromByteOffset: offset, as: UInt8.self))
+        let gray = Int(base.load(fromByteOffset: offset, as: UInt8.self))
+        show(renderer)
+        return gray
     }
 
     /// Reads back what was drawn, and expects the gray of a picture of the
@@ -205,5 +225,6 @@ import VideoCodec
         #expect(abs(red - expected) <= 10, "picture \(index): red \(red), not \(expected)")
         #expect(abs(green - expected) <= 10, "picture \(index): green \(green), not \(expected)")
         #expect(abs(blue - expected) <= 10, "picture \(index): blue \(blue), not \(expected)")
+        show(renderer)
     }
 }
