@@ -123,6 +123,26 @@ import VideoCodec
         #expect(paused.seconds < 1)
     }
 
+    @Test func itSeeksToAKeyframeWithinATolerance() async throws {
+        let movie = try Movie(onlyTheMiddleChanges: true)
+        let player = AVPlayer(url: movie.url)
+        let item = try #require(player.currentItem)
+        #expect(await eventually { item.status == .readyToPlay && player.surface.hasNewFrame })
+        // Frame 22 decodes from the keyframe at 20: shown, when that's
+        // near enough.
+        let time = CMTime(value: 22, timescale: 30)
+        #expect(await player.seek(to: time, toleranceBefore: CMTime(value: 1, timescale: 5), toleranceAfter: .zero))
+        #expect(abs(player.currentTime().seconds - 20.0 / 30) < 0.01)
+        #expect(near(shown(player)?.gray, Movie.gray(ofFrame: 20)))
+        // And frame 22 itself, when it isn't.
+        #expect(await player.seek(to: time, toleranceBefore: CMTime(value: 1, timescale: 100), toleranceAfter: .zero))
+        #expect(abs(player.currentTime().seconds - 22.0 / 30) < 0.01)
+        #expect(near(shown(player)?.gray, Movie.gray(ofFrame: 22)))
+        // Any keyframe before will do.
+        #expect(await player.seek(to: CMTime(value: 14, timescale: 30), toleranceBefore: .positiveInfinity, toleranceAfter: .positiveInfinity))
+        #expect(near(shown(player)?.gray, Movie.gray(ofFrame: 10)))
+    }
+
     /// How much of the item plays in a second, measured over `span` of it.
     private func speed(of player: AVPlayer, from start: Double, over span: Double) async -> Double? {
         guard await eventually({ player.currentTime().seconds >= start }) else { return nil }
