@@ -6,13 +6,14 @@ target_link_libraries(PixelBuffers PUBLIC MediaCore)
 media_add_c_module(CFFmpeg libavcodec libavutil)
 media_add_c_module(CFFmpegScale libswscale)
 media_add_c_module(CFFmpegResample libswresample)
+media_add_c_module(CFFmpegFilter libavfilter)
 media_add_c_module(CFFmpegFormat libavformat)
 
 media_add_library(VideoCodec)
 target_link_libraries(VideoCodec PUBLIC MediaCore PixelBuffers CFFmpeg CFFmpegScale)
 
 media_add_library(AudioCodec)
-target_link_libraries(AudioCodec PUBLIC MediaCore CFFmpeg CFFmpegResample)
+target_link_libraries(AudioCodec PUBLIC MediaCore CFFmpeg CFFmpegResample CFFmpegFilter)
 
 media_add_library(MediaFiles)
 target_link_libraries(MediaFiles PUBLIC MediaCore CFFmpegFormat)
