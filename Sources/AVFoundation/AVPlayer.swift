@@ -181,7 +181,9 @@ public class AVPlayer: NSObject, @unchecked Sendable {
         currentItem?.currentTime() ?? .zero
     }
 
-    /// Moves to `time`, showing the picture then.
+    /// Moves to `time`, showing the picture then: exactly, unlike Apple's,
+    /// which may land near it. The seeks that take tolerances land early
+    /// where that's sooner done.
     public func seek(to time: CMTime) {
         seek(to: time) { _ in }
     }
@@ -197,19 +199,28 @@ public class AVPlayer: NSObject, @unchecked Sendable {
         session.seek(to: time, handler: completionHandler)
     }
 
-    /// Moves to `time`: exactly, whatever the tolerances.
+    /// Moves to `time`, or as much as `toleranceBefore` earlier, where
+    /// that's sooner done: to the keyframe at or before `time`, when it's
+    /// that near, which shows a picture without decoding those before it,
+    /// as scrubbing wants. It never lands after `time`, whatever
+    /// `toleranceAfter` is.
     public func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime) {
-        seek(to: time)
+        seek(to: time, toleranceBefore: toleranceBefore, toleranceAfter: toleranceAfter) { _ in }
     }
 
-    /// Moves to `time`: exactly, whatever the tolerances.
+    /// Moves to `time`, or as much as `toleranceBefore` earlier, then calls
+    /// the handler, on the player's thread, with whether it did.
     public func seek(
         to time: CMTime,
         toleranceBefore: CMTime,
         toleranceAfter: CMTime,
         completionHandler: @escaping @Sendable (Bool) -> Void
     ) {
-        seek(to: time, completionHandler: completionHandler)
+        guard time.isNumeric, let session = locked({ self.session }) else {
+            completionHandler(false)
+            return
+        }
+        session.seek(to: time, toleranceBefore: toleranceBefore, handler: completionHandler)
     }
 
     /// Moves to `time`, and returns whether it did.
@@ -220,10 +231,13 @@ public class AVPlayer: NSObject, @unchecked Sendable {
         }
     }
 
-    /// Moves to `time`, exactly, and returns whether it did.
+    /// Moves to `time`, or as much as `toleranceBefore` earlier, and
+    /// returns whether it did.
     @discardableResult
     public func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime) async -> Bool {
-        await seek(to: time)
+        await withCheckedContinuation { continuation in
+            seek(to: time, toleranceBefore: toleranceBefore, toleranceAfter: toleranceAfter) { continuation.resume(returning: $0) }
+        }
     }
 
     // MARK: Observing time
