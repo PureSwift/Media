@@ -18,6 +18,7 @@ final class TestAudioOutput: AudioOutput {
     var enqueued: [SampleBuffer] = []
     var queued: MediaTime = .zero
     var isPaused = true
+    var gain: Double = 0.5
     var flushes = 0
 
     func open(_ format: AudioFormat) throws { self.format = format }
@@ -394,6 +395,50 @@ final class TestAudioOutput: AudioOutput {
             #expect(near(player.currentTime, 600))
             output.play(Self.seconds(100))
             #expect(abs(player.currentTime.seconds - 0.65) < 0.005, "\(player.currentTime.seconds)")
+        }
+    }
+
+    @Test func tellsTheOutputHowLoud() throws {
+        try withMovie { path in
+            let output = TestAudioOutput()
+            let player = try Player(url: path, audioOutput: output)
+            // As the media has it, whatever the output was at.
+            #expect(player.volume == 1)
+            #expect(!player.isMuted)
+            #expect(output.gain == 1)
+
+            player.volume = 0.25
+            #expect(output.gain == 0.25)
+            player.isMuted = true
+            #expect(output.gain == 0)
+            // The volume is kept, muted, and set, for when it isn't.
+            #expect(player.volume == 0.25)
+            player.volume = 0.5
+            #expect(output.gain == 0)
+            player.isMuted = false
+            #expect(output.gain == 0.5)
+
+            // No louder than the media, and no less than silent.
+            player.volume = 2
+            #expect(player.volume == 1)
+            #expect(output.gain == 1)
+            player.volume = -1
+            #expect(player.volume == 0)
+            player.volume = .nan
+            #expect(player.volume == 0)
+
+            // What's queued is as it was decoded: the output's to make
+            // quieter as it plays.
+            try player.update()
+            #expect(!output.enqueued.isEmpty)
+        }
+        // Without sound there's nothing to tell.
+        try withMovie(audio: false) { path in
+            let player = try Player(url: path, clock: ManualClock())
+            player.volume = 0.5
+            player.isMuted = true
+            #expect(player.volume == 0.5)
+            #expect(player.isMuted)
         }
     }
 
