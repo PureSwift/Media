@@ -31,6 +31,10 @@ internal final class PlaybackSession: @unchecked Sendable {
     private var isCancelled = false
     private var wantsPlay: Bool
     private var rate: Double
+    private var volume: Double
+    private var isMuted: Bool
+    /// Whether the volume or muting was set since the thread last looked.
+    private var soundChanged = false
     private var seeks: [(time: CMTime, toleranceBefore: CMTime, handler: SeekHandler?)] = []
 
     /// How long the thread sleeps between looks at the clock while playing.
@@ -40,7 +44,19 @@ internal final class PlaybackSession: @unchecked Sendable {
     /// took a picture in the GPU's buffers.
     private static let importTick: TimeInterval = 0.1
 
-    init(item: AVPlayerItem, surface: ExternalSurface, owner: AVPlayer, wantsPlay: Bool, rate: Double = 1) {
+    /// Makes what the sound goes to, in place of SDL's device, or nothing
+    /// for none.
+    typealias OutputMaker = @Sendable () -> (any AudioOutput)?
+
+    private let makeOutput: OutputMaker?
+
+    init(
+        item: AVPlayerItem, surface: ExternalSurface, owner: AVPlayer, wantsPlay: Bool,
+        rate: Double = 1, volume: Double = 1, isMuted: Bool = false, makeOutput: OutputMaker? = nil
+    ) {
+        self.volume = volume
+        self.isMuted = isMuted
+        self.makeOutput = makeOutput
         self.item = item
         self.surface = surface
         self.owner = owner
@@ -81,6 +97,16 @@ internal final class PlaybackSession: @unchecked Sendable {
         condition.unlock()
     }
 
+    /// Plays the sound so loud, from 0 to 1, or not at all, muted.
+    func setVolume(_ volume: Double, isMuted: Bool) {
+        condition.lock()
+        self.volume = volume
+        self.isMuted = isMuted
+        soundChanged = true
+        condition.signal()
+        condition.unlock()
+    }
+
     /// Moves to `time`, or up to `toleranceBefore` earlier, where a
     /// keyframe is.
     func seek(to time: CMTime, toleranceBefore: CMTime = .zero, handler: SeekHandler?) {
@@ -106,12 +132,13 @@ internal final class PlaybackSession: @unchecked Sendable {
 
     /// A player for the media, with sound through SDL where there's a
     /// device for it, and silent where there isn't.
-    private static func open(_ url: URL, exportsDMABuffers: Bool) throws -> Player {
+    private func open(_ url: URL, exportsDMABuffers: Bool) throws -> Player {
         let location = url.isFileURL ? url.path : url.absoluteString
-        var decoder = videoDecoder
+        var decoder = PlaybackSession.videoDecoder
         decoder.exportsDMABuffers = exportsDMABuffers && decoder.hardware != .none
         let options = Player.Options(videoDecoder: decoder)
-        if let output = try? SDLAudioOutput(), let player = try? Player(url: location, audioOutput: output, options: options) {
+        let output: (any AudioOutput)? = if let makeOutput { makeOutput() } else { try? SDLAudioOutput() }
+        if let output, let player = try? Player(url: location, audioOutput: output, options: options) {
             return player
         }
         return try Player(url: location, options: options)
@@ -132,7 +159,7 @@ internal final class PlaybackSession: @unchecked Sendable {
         var exports = surface.acceptsPlanarFrames
         var player: Player
         do {
-            player = try PlaybackSession.open(item.asset.location, exportsDMABuffers: exports)
+            player = try open(item.asset.location, exportsDMABuffers: exports)
         } catch {
             fail(error)
             return
@@ -162,7 +189,7 @@ internal final class PlaybackSession: @unchecked Sendable {
             // taken yet may still be refused: looked at again shortly.
             let awaitsImport = exports && surface.hasNewFrame
             condition.lock()
-            while !isCancelled, seeks.isEmpty, !wantsPlay, !isPlaying, isSettled {
+            while !isCancelled, seeks.isEmpty, !wantsPlay, !isPlaying, isSettled, !soundChanged {
                 guard awaitsImport else {
                     condition.wait()
                     continue
@@ -178,6 +205,9 @@ internal final class PlaybackSession: @unchecked Sendable {
             seeks = []
             let wants = wantsPlay
             let rate = rate
+            let volume = volume
+            let isMuted = isMuted
+            soundChanged = false
             condition.unlock()
             guard !cancelled else {
                 pending.forEach { $0.handler?(false) }
@@ -189,7 +219,7 @@ internal final class PlaybackSession: @unchecked Sendable {
                 // opened again where it is, its pictures copied into memory.
                 let time = player.currentTime
                 do {
-                    let reopened = try PlaybackSession.open(item.asset.location, exportsDMABuffers: false)
+                    let reopened = try open(item.asset.location, exportsDMABuffers: false)
                     player.pause()
                     player = reopened
                 } catch {
@@ -208,6 +238,8 @@ internal final class PlaybackSession: @unchecked Sendable {
             // The rate asked for, also of a player just opened again; where
             // the sound can't be played at it, the rate stays as it was.
             if player.rate != rate { try? player.setRate(rate) }
+            if player.volume != volume { player.volume = volume }
+            if player.isMuted != isMuted { player.isMuted = isMuted }
 
             // Only the last of several seeks is made.
             pending.dropLast().forEach { $0.handler?(false) }
