@@ -337,6 +337,52 @@ import VideoCodec
         #expect(await values(of: item.statusUpdates, upTo: 1) == [.readyToPlay])
     }
 
+    @Test func itsSoundIsAsLoudAsToldAndAtItsRate() async throws {
+        let movie = try Movie(sound: true)
+        let output = HeardOutput()
+        let item = AVPlayerItem(url: movie.url)
+        let player = AVPlayer(playerItem: item, audioOutput: { output })
+        #expect(player.volume == 1)
+        #expect(!player.isMuted)
+        #expect(await eventually { item.status == .readyToPlay })
+
+        // Paused, the output is told all the same.
+        player.volume = 0.5
+        #expect(await eventually { output.gain == 0.5 })
+        player.isMuted = true
+        #expect(await eventually { output.gain == 0 })
+        #expect(player.volume == 0.5)
+        player.isMuted = false
+        #expect(await eventually { output.gain == 0.5 })
+        player.volume = 3
+        #expect(player.volume == 1)
+        player.volume = -1
+        #expect(player.volume == 0)
+        #expect(await eventually { output.gain == 0 })
+        player.volume = 0.25
+
+        // Twice as fast, the second of sound lasts half of one, and the
+        // tone is what the movie has: the volume is the output's to apply.
+        let start = Date()
+        player.playImmediately(atRate: 2)
+        #expect(await eventually { player.rate == 0 && item.currentTime().seconds > 0.9 })
+        // No sooner than the output plays it.
+        #expect(Date().timeIntervalSince(start) > 0.4)
+        #expect(output.seconds > 0.4 && output.seconds < 0.65)
+        #expect(output.peak > 0.2 && output.peak < 0.5)
+        #expect(output.gain == 0.25)
+
+        // The next item is as loud.
+        let next = HeardOutput()
+        let other = AVPlayer(playerItem: nil, audioOutput: { next })
+        other.volume = 0.75
+        other.isMuted = true
+        other.replaceCurrentItem(with: AVPlayerItem(url: movie.url))
+        #expect(await eventually { other.currentItem?.status == .readyToPlay })
+        other.isMuted = false
+        #expect(await eventually { next.gain == 0.75 })
+    }
+
     @Test func anItemThatCannotBeOpenedFails() async throws {
         let item = AVPlayerItem(url: URL(fileURLWithPath: "/nonexistent/movie.mkv"))
         let statuses = item.statusUpdates
