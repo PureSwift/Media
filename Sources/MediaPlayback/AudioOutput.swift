@@ -19,6 +19,11 @@ public protocol AudioOutput: AnyObject {
     /// Whether it holds the queue instead of playing.
     var isPaused: Bool { get set }
 
+    /// How loud it plays: what's queued is played as given at 1, and not
+    /// heard at 0. It's what plays next that changes, not what's queued
+    /// after it, so a change is heard at once.
+    var gain: Double { get set }
+
     /// Drops the PCM queued, as after a seek.
     func flush()
 }
