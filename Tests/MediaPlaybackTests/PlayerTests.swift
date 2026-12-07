@@ -42,8 +42,9 @@ final class TestAudioOutput: AudioOutput {
     }
 }
 
-/// Plays a second of 30 pictures a second, a keyframe every five, and a
-/// second of AAC, from a Matroska file.
+/// Plays a second of 30 pictures a second, a keyframe every five and the
+/// others coded from the picture before, and a second of AAC, from a
+/// Matroska file.
 @Suite struct PlayerTests {
 
     private static func seconds(_ milliseconds: Int64) -> MediaTime {
@@ -75,8 +76,13 @@ final class TestAudioOutput: AudioOutput {
         var pictures: [SampleBuffer] = []
         for index in 0..<30 {
             let picture = PixelBuffer(width: 32, height: 32, format: .i420)
+            // One corner changes from picture to picture, so that those
+            // between keyframes are coded as changes from the one before.
             picture.withMutablePlane(0) { luma in
-                for offset in luma.indices { luma[offset] = UInt8(truncatingIfNeeded: index * 8) }
+                for offset in luma.indices { luma[offset] = 128 }
+                for row in 0..<16 {
+                    for column in 0..<16 { luma[row * picture.planes[0].bytesPerRow + column] = UInt8(truncatingIfNeeded: index * 8) }
+                }
             }
             pictures += try video.encode(picture, presentationTime: MediaTime(value: Int64(index), timescale: 30), keyframe: index % 5 == 0)
         }
@@ -185,6 +191,56 @@ final class TestAudioOutput: AudioOutput {
                 #expect(near(output.enqueued.first?.presentationTime, Int64(time)))
             }
             #expect(output.flushes == 3)
+        }
+    }
+
+    @Test func seeksToAKeyframeWithinATolerance() throws {
+        try withMovie { path in
+            let output = TestAudioOutput()
+            let player = try Player(url: path, audioOutput: output, clock: ManualClock())
+            try player.update()
+            // Frame 22 decodes from the keyframe at 20, 73 milliseconds
+            // before: near enough, playback starts there, sound too.
+            player.seek(to: Self.seconds(740), toleranceBefore: Self.seconds(200))
+            #expect(near(player.currentTime, 740))
+            #expect(frame(try player.update()) == 20)
+            #expect(near(player.currentTime, 667))
+            #expect(near(output.enqueued.first?.presentationTime, 667))
+            player.play()
+            output.play(Self.seconds(100))
+            #expect(frame(try player.update()) == 23)
+            #expect(near(player.currentTime, 767))
+            player.pause()
+
+            // Too far for the tolerance: exactly, as without one.
+            player.seek(to: Self.seconds(740), toleranceBefore: Self.seconds(50))
+            #expect(frame(try player.update()) == 22)
+            #expect(near(player.currentTime, 740))
+            #expect(near(output.enqueued.first?.presentationTime, 740))
+
+            // Any keyframe before will do.
+            player.seek(to: Self.seconds(460), toleranceBefore: .positiveInfinity)
+            #expect(frame(try player.update()) == 10)
+            #expect(near(player.currentTime, 333))
+
+            // A keyframe asked for is where it lands.
+            player.seek(to: Self.seconds(500), toleranceBefore: Self.seconds(200))
+            #expect(frame(try player.update()) == 15)
+            #expect(near(player.currentTime, 500))
+            #expect(near(output.enqueued.first?.presentationTime, 500))
+        }
+    }
+
+    @Test func seeksToAKeyframeByTheHostClock() throws {
+        try withMovie(audio: false) { path in
+            let clock = ManualClock()
+            let player = try Player(url: path, clock: clock)
+            player.play()
+            player.seek(to: Self.seconds(900), toleranceBefore: Self.seconds(100))
+            #expect(frame(try player.update()) == 25)
+            #expect(near(player.currentTime, 833))
+            clock.now = Self.seconds(100)
+            #expect(frame(try player.update()) == 28)
         }
     }
 
