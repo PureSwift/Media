@@ -7,6 +7,9 @@ import VideoCodec
 /// keeps them in step, following the sound when there's an output for it,
 /// and the host's clock when not.
 ///
+/// It plays at any rate from a quarter to four times its own (`setRate`),
+/// with the sound made faster or slower at the same pitch.
+///
 /// A player does its work when it's asked: call `update` for each frame
 /// drawn, and it reads and decodes as far as it must, queues sound ahead,
 /// and returns the picture to show then. A player is for one thread at a
@@ -96,6 +99,27 @@ public final class Player {
 
     private var endOfFile = false
 
+    /// The rates it plays at: a quarter of the media's own, to four times.
+    public static let rates: ClosedRange<Double> = AudioTempo.rates
+
+    /// How fast it plays: 1 is the media's own rate.
+    public private(set) var rate: Double = 1
+
+    /// What makes the sound faster or slower; nil at the media's own rate.
+    private var tempo: AudioTempo?
+
+    /// Whether the tempo was given the end of the sound.
+    private var tempoFinished = false
+
+    /// With a tempo: the time in the media the sound sent to the output
+    /// starts at, and how long what was sent lasts as the output plays it.
+    private var audioOrigin: MediaTime = .zero
+    private var outputGiven: MediaTime = .zero
+
+    /// The PCM sent to the output and not yet played through, as decoded:
+    /// sent again when the rate changes.
+    private var recent: [SampleBuffer] = []
+
     /// Opens a file or stream to play, paused at its start, with its sound
     /// sent to `audioOutput`, or none.
     public init(url: String, audioOutput: AudioOutput? = nil, clock: HostClock = SystemClock(), options: Options = Options()) throws {
@@ -145,10 +169,51 @@ public final class Player {
     /// since `play`.
     public var currentTime: MediaTime {
         if followsAudio, let output {
-            return max(startTime, audioEnd - output.queuedDuration)
+            guard tempo != nil else { return max(startTime, audioEnd - output.queuedDuration) }
+            // What the output has played lasts `rate` times as long in the
+            // media.
+            let played = (outputGiven - output.queuedDuration).seconds * rate
+            return max(startTime, min(audioEnd, audioOrigin + MediaTime(seconds: played, timescale: 1_000_000)))
         }
         guard let hostStart else { return position }
-        return position + (clock.now - hostStart)
+        let elapsed = clock.now - hostStart
+        guard rate != 1 else { return position + elapsed }
+        return position + MediaTime(seconds: elapsed.seconds * rate, timescale: 1_000_000_000)
+    }
+
+    /// Plays at `rate` times the media's own rate, from where it is: what
+    /// it plays next, or is playing. A rate outside `Player.rates` is
+    /// brought inside. The sound keeps its pitch; what was queued at the
+    /// old rate is queued again at the new one.
+    ///
+    /// Throws, and keeps its rate, where libavfilter can't change the
+    /// sound's.
+    public func setRate(_ rate: Double) throws {
+        let rate = min(max(rate, Player.rates.lowerBound), Player.rates.upperBound)
+        guard rate != self.rate else { return }
+        let now = currentTime
+        let tempo = try makeTempo(rate: rate)
+        self.rate = rate
+        position = now
+        if hostStart != nil { hostStart = clock.now }
+        guard let output, audioDecoder != nil else { return }
+        // The sound not yet played, again, at the new rate.
+        output.flush()
+        self.tempo = tempo
+        tempoFinished = false
+        outputGiven = .zero
+        let unplayed = recent.compactMap { trimmed($0, toStartAt: now) }
+        recent = unplayed
+        audioOrigin = unplayed.reduce(audioEnd) { $0 - $1.duration }
+        for pcm in unplayed { try send(pcm) }
+        if endOfFile { try finishSound() }
+    }
+
+    /// What makes the sound play at `rate`: nothing at the media's own, or
+    /// without sound.
+    private func makeTempo(rate: Double) throws -> AudioTempo? {
+        guard rate != 1, output != nil, let audioFormat else { return nil }
+        return try AudioTempo(sampleRate: Int(audioFormat.sampleRate.rounded()), channelCount: audioFormat.channelCount, rate: rate)
     }
 
     public func play() {
@@ -184,6 +249,12 @@ public final class Player {
         startTime = target
         audioEnd = target
         audioStarted = false
+        // A tempo holds sound from before the seek: another, with none.
+        tempo = try? makeTempo(rate: rate)
+        tempoFinished = false
+        audioOrigin = target
+        outputGiven = .zero
+        recent = []
         followsAudio = audioDecoder != nil
         position = target
         if state == .playing {
@@ -206,6 +277,9 @@ public final class Player {
         while let next = pictures.first, picture == nil || next.presentationTime <= now {
             picture = pictures.removeFirst()
         }
+        while let first = recent.first, first.presentationTime + first.duration <= now {
+            recent.removeFirst()
+        }
         if followsAudio, let output, endOfFile, output.queuedDuration <= .zero {
             // The sound has run out: the host clock goes on from there.
             position = now
@@ -226,7 +300,12 @@ public final class Player {
     private func needsMore() -> Bool {
         let now = currentTime
         if videoDecoder != nil, (pictures.last.map { $0.presentationTime <= now } ?? true) { return true }
-        if audioDecoder != nil, audioEnd - now < options.audioAhead { return true }
+        if audioDecoder != nil {
+            // As far ahead as the output plays it, which is less of the
+            // media's time when it plays faster.
+            guard rate > 1 else { return audioEnd - now < options.audioAhead }
+            return (audioEnd - now).seconds < options.audioAhead.seconds * rate
+        }
         return false
     }
 
@@ -234,7 +313,10 @@ public final class Player {
         guard let (track, sample) = try reader.nextSample() else {
             endOfFile = true
             if let videoDecoder { add(try videoDecoder.finish()) }
-            if let audioDecoder { try enqueue(audioDecoder.finish()) }
+            if let audioDecoder {
+                try enqueue(audioDecoder.finish())
+                try finishSound()
+            }
             return
         }
         if track == videoTrack?.id, let videoDecoder {
@@ -255,19 +337,9 @@ public final class Player {
 
     /// PCM to the output, cut to start no earlier than playback.
     private func enqueue(_ decoded: [SampleBuffer]) throws {
-        guard let output, let audioFormat, let bytesPerFrame = audioFormat.bytesPerFrame else { return }
-        for var pcm in decoded {
-            let end = pcm.presentationTime + pcm.duration
-            guard end > startTime else { continue }
-            if pcm.presentationTime < startTime, let data = pcm.data {
-                let cut = min(Int(((startTime - pcm.presentationTime).seconds * audioFormat.sampleRate).rounded()), pcm.sampleCount)
-                guard cut < pcm.sampleCount else { continue }
-                let rate = Int32(audioFormat.sampleRate.rounded())
-                pcm.content = .data(data[cut * bytesPerFrame..<data.count])
-                pcm.sampleCount -= cut
-                pcm.timing.presentationTime = pcm.presentationTime + MediaTime(value: Int64(cut), timescale: rate)
-                pcm.timing.duration = MediaTime(value: Int64(pcm.sampleCount), timescale: rate)
-            }
+        guard output != nil, let audioFormat, let bytesPerFrame = audioFormat.bytesPerFrame else { return }
+        for decoded in decoded {
+            guard let pcm = trimmed(decoded, toStartAt: startTime) else { continue }
             if !audioStarted {
                 audioStarted = true
                 let gap = Int(((pcm.presentationTime - startTime).seconds * audioFormat.sampleRate).rounded())
@@ -275,19 +347,74 @@ public final class Player {
                     // The sound starts after playback does: silence until then,
                     // to keep in step.
                     let rate = Int32(audioFormat.sampleRate.rounded())
-                    try output.enqueue(SampleBuffer(
+                    let silence = SampleBuffer(
                         content: .data(BlockBuffer(bytes: [UInt8](repeating: 0, count: gap * bytesPerFrame))),
                         format: .audio(audioFormat),
                         timing: SampleTiming(presentationTime: startTime, duration: MediaTime(value: Int64(gap), timescale: rate)),
                         sampleCount: gap, flags: .sync
-                    ))
+                    )
+                    audioOrigin = startTime
+                    recent.append(silence)
+                    try send(silence)
                     audioEnd = startTime + MediaTime(value: Int64(gap), timescale: rate)
                 } else {
                     audioEnd = pcm.presentationTime
+                    audioOrigin = audioEnd
                 }
             }
-            try output.enqueue(pcm)
+            recent.append(pcm)
+            try send(pcm)
             audioEnd = audioEnd + pcm.duration
         }
+    }
+
+    /// PCM from `time` on: nil when it ends by then, and cut where it
+    /// starts before.
+    private func trimmed(_ pcm: SampleBuffer, toStartAt time: MediaTime) -> SampleBuffer? {
+        guard let audioFormat, let bytesPerFrame = audioFormat.bytesPerFrame else { return pcm }
+        guard pcm.presentationTime + pcm.duration > time else { return nil }
+        guard pcm.presentationTime < time, let data = pcm.data else { return pcm }
+        let cut = min(Int(((time - pcm.presentationTime).seconds * audioFormat.sampleRate).rounded()), pcm.sampleCount)
+        guard cut < pcm.sampleCount else { return nil }
+        var pcm = pcm
+        let rate = Int32(audioFormat.sampleRate.rounded())
+        pcm.content = .data(data[cut * bytesPerFrame..<data.count])
+        pcm.sampleCount -= cut
+        pcm.timing.presentationTime = pcm.presentationTime + MediaTime(value: Int64(cut), timescale: rate)
+        pcm.timing.duration = MediaTime(value: Int64(pcm.sampleCount), timescale: rate)
+        return pcm
+    }
+
+    /// PCM to the output: as it is, or through the tempo, at another rate.
+    private func send(_ pcm: SampleBuffer) throws {
+        guard let output else { return }
+        guard let tempo else {
+            try output.enqueue(pcm)
+            return
+        }
+        guard let data = pcm.data else { return }
+        try sendStretched(tempo.process(data))
+    }
+
+    /// The last of the sound the tempo held back, at the file's end.
+    private func finishSound() throws {
+        guard let tempo, !tempoFinished else { return }
+        tempoFinished = true
+        try sendStretched(tempo.finish())
+    }
+
+    /// PCM from the tempo to the output, timed as the output plays it.
+    private func sendStretched(_ data: BlockBuffer) throws {
+        guard let output, let audioFormat, let bytesPerFrame = audioFormat.bytesPerFrame else { return }
+        let frames = data.count / bytesPerFrame
+        guard frames > 0 else { return }
+        let duration = MediaTime(value: Int64(frames), timescale: Int32(audioFormat.sampleRate.rounded()))
+        try output.enqueue(SampleBuffer(
+            content: .data(data),
+            format: .audio(audioFormat),
+            timing: SampleTiming(presentationTime: outputGiven, duration: duration),
+            sampleCount: frames, flags: .sync
+        ))
+        outputGiven = outputGiven + duration
     }
 }
