@@ -286,8 +286,60 @@ import VideoCodec
         #expect(ExternalSurface.PlanarFrame(PixelBuffer(width: 64, height: 32, format: .nv12)) == nil)
     }
 
+    /// What a stream gives, up to `limit` values, or until it ends.
+    private func values<Value: Sendable>(
+        of stream: AsyncStream<Value>, upTo limit: Int = .max
+    ) async -> [Value] {
+        var values: [Value] = []
+        for await value in stream {
+            values.append(value)
+            if values.count >= limit { break }
+        }
+        return values
+    }
+
+    @Test func itsUpdatesTellWhatItDoes() async throws {
+        let movie = try Movie()
+        let item = AVPlayerItem(url: movie.url)
+        let itemStatuses = item.statusUpdates
+        let rateChanges = Shared(0)
+        let statuses: AsyncStream<AVPlayer.TimeControlStatus>
+        let rates: AsyncStream<Float>
+        let items: AsyncStream<AVPlayerItem?>
+        do {
+            let player = AVPlayer()
+            statuses = player.timeControlStatusUpdates
+            rates = player.rateUpdates
+            items = player.currentItemUpdates
+            let observer = NotificationCenter.default.addObserver(
+                forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil
+            ) { _ in rateChanges.update { $0 += 1 } }
+            defer { NotificationCenter.default.removeObserver(observer) }
+
+            player.replaceCurrentItem(with: item)
+            player.playImmediately(atRate: 2)
+            #expect(await eventually { player.rate == 0 && item.currentTime().seconds > 0.9 })
+            player.replaceCurrentItem(with: nil)
+        }
+        // The player is gone, and its streams end: each gave what was,
+        // then every change, and nothing twice over.
+        #expect(await values(of: rates) == [0, 2, 0])
+        #expect(await values(of: items) == [nil, item, nil])
+        let told = await values(of: statuses)
+        #expect(told.first == .paused)
+        #expect(told.last == .paused)
+        #expect(told.contains(.playing))
+        #expect(!zip(told, told.dropFirst()).contains { $0 == $1 })
+        #expect(rateChanges.value == 2)
+
+        // The item is still here, and its stream open.
+        #expect(await values(of: itemStatuses, upTo: 2) == [.unknown, .readyToPlay])
+        #expect(await values(of: item.statusUpdates, upTo: 1) == [.readyToPlay])
+    }
+
     @Test func anItemThatCannotBeOpenedFails() async throws {
         let item = AVPlayerItem(url: URL(fileURLWithPath: "/nonexistent/movie.mkv"))
+        let statuses = item.statusUpdates
         let player = AVPlayer(playerItem: item)
         player.play()
         #expect(await eventually { item.status == .failed })
@@ -295,6 +347,7 @@ import VideoCodec
         #expect(await eventually { player.timeControlStatus == .paused })
         #expect(await !player.seek(to: .zero))
         #expect(!player.surface.hasNewFrame)
+        #expect(await values(of: statuses, upTo: 2) == [.unknown, .failed])
     }
 
     @Test func anItemIsReplaced() async throws {
