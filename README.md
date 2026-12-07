@@ -209,9 +209,21 @@ its own buffers, as NV12 dma-bufs, which Cacao's OpenGL ES 2 renderer shows
 without copying; where the compositor can't import them, the player goes back
 to copying each into memory and converting it.
 
-Unlike Apple's, there is no key-value observing (use a periodic time observer
-and the item's `didPlayToEndTimeNotification`), `seek(to:)` is exact, and
-`play` at an item's end starts it again. A seek given a `toleranceBefore`
+Unlike Apple's, there is no key-value observing: a periodic time observer
+tells where playback is, the item's `didPlayToEndTimeNotification` when it
+ends, and streams what changes, each giving its value as it is and then every
+change: the player's `timeControlStatusUpdates`, `rateUpdates` and
+`currentItemUpdates`, and the item's `statusUpdates`.
+
+```swift
+for await status in item.statusUpdates where status == .readyToPlay {
+    print("lasts", item.duration.seconds)
+    break
+}
+```
+
+`AVPlayer.rateDidChangeNotification` is posted as Apple's is. `seek(to:)` is
+exact, and `play` at an item's end starts it again. A seek given a `toleranceBefore`
 lands on the keyframe at or before its time when that's within the
 tolerance, which is sooner done, as scrubbing wants; none lands after its
 time. An item plays at a quarter of its
