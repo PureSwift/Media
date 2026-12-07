@@ -69,7 +69,13 @@ let package = Package(
             pkgConfig: "libswresample",
             providers: [.apt(["libswresample-dev"]), .brew(["ffmpeg"])]
         ),
-        .target(name: "AudioCodec", dependencies: ["MediaCore", "CFFmpeg", "CFFmpegResample"]),
+        // FFmpeg's libavfilter, from the system.
+        .systemLibrary(
+            name: "CFFmpegFilter",
+            pkgConfig: "libavfilter",
+            providers: [.apt(["libavfilter-dev"]), .brew(["ffmpeg"])]
+        ),
+        .target(name: "AudioCodec", dependencies: ["MediaCore", "CFFmpeg", "CFFmpegResample", "CFFmpegFilter"]),
         // FFmpeg's libavformat, from the system.
         .systemLibrary(
             name: "CFFmpegFormat",
