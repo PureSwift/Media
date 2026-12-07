@@ -112,6 +112,23 @@ public final class Player {
     /// How fast it plays: 1 is the media's own rate.
     public private(set) var rate: Double = 1
 
+    /// How loud the sound plays: as the media has it at 1, the loudest,
+    /// down to silent at 0. A volume outside those is brought inside.
+    public var volume: Double {
+        get { storedVolume }
+        set {
+            storedVolume = newValue.isNaN ? storedVolume : min(max(newValue, 0), 1)
+            output?.gain = isMuted ? 0 : storedVolume
+        }
+    }
+
+    private var storedVolume: Double = 1
+
+    /// Whether the sound isn't heard, whatever the volume, which is kept.
+    public var isMuted = false {
+        didSet { output?.gain = isMuted ? 0 : storedVolume }
+    }
+
     /// What makes the sound faster or slower; nil at the media's own rate.
     private var tempo: AudioTempo?
 
@@ -156,6 +173,7 @@ public final class Player {
         if let audioFormat, let audioOutput {
             try audioOutput.open(audioFormat)
             audioOutput.isPaused = true
+            audioOutput.gain = 1
         }
         self.url = url
         self.options = options
