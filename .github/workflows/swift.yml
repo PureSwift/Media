@@ -25,7 +25,7 @@ jobs:
         # Homebrew's FFmpeg is the newest: 9 where Debian's is 7.
         run: brew install ffmpeg sdl3 pkg-config
       - name: FFmpeg version
-        run: pkg-config --modversion libavcodec libavformat libavutil libswscale libswresample sdl3
+        run: pkg-config --modversion libavcodec libavformat libavutil libswscale libswresample libavfilter sdl3
       - name: Build
         run: swift build --build-tests
       - name: Test
@@ -44,10 +44,10 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             pkg-config libavcodec-dev libavformat-dev libavutil-dev \
-            libswscale-dev libswresample-dev libsdl3-dev \
+            libswscale-dev libswresample-dev libavfilter-dev libsdl3-dev \
             libcairo2-dev libfontconfig-dev libfreetype-dev
       - name: FFmpeg version
-        run: pkg-config --modversion libavcodec libavformat libavutil libswscale libswresample sdl3
+        run: pkg-config --modversion libavcodec libavformat libavutil libswscale libswresample libavfilter sdl3
       - name: Build
         run: swift build --build-tests
       - name: Test
