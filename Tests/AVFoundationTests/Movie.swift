@@ -6,7 +6,9 @@ import VideoCodec
 
 /// A second of video in a Matroska file of its own: 30 pictures a second,
 /// 64 by 32 unless told, each a flat gray whose luma is eight times its
-/// number. MPEG-4 unless told; it throws for a codec with no encoder here.
+/// number, or only the block at its middle, where told, which leaves the
+/// pictures between keyframes coded from the one before. MPEG-4 unless told;
+/// it throws for a codec with no encoder here.
 ///
 /// Given colors, every picture is the same instead: an upright stripe of
 /// each, side by side, in the matrix and range the movie says it's in.
@@ -53,7 +55,7 @@ final class Movie {
 
     init(
         codec: CodecType = .mpeg4Video, width: Int = 64, height: Int = 32,
-        color: ColorInfo = .bt709, stripes: [YUV]? = nil
+        color: ColorInfo = .bt709, stripes: [YUV]? = nil, onlyTheMiddleChanges: Bool = false
     ) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("AVFoundationTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -70,7 +72,20 @@ final class Movie {
             } else {
                 picture = PixelBuffer(width: width, height: height, format: .i420)
                 picture.withMutablePlane(0) { luma in
-                    _ = luma.initializeMemory(as: UInt8.self, repeating: UInt8(index * 8))
+                    guard onlyTheMiddleChanges else {
+                        _ = luma.initializeMemory(as: UInt8.self, repeating: UInt8(index * 8))
+                        return
+                    }
+                    // The block right and below of the middle, which holds
+                    // the middle pixel: the rest stays, so pictures between
+                    // keyframes are coded from the one before.
+                    _ = luma.initializeMemory(as: UInt8.self, repeating: 128)
+                    let stride = picture.planes[0].bytesPerRow
+                    for row in (height / 2)..<min(height / 2 + 16, height) {
+                        for column in (width / 2)..<min(width / 2 + 16, width) {
+                            luma[row * stride + column] = UInt8(index * 8)
+                        }
+                    }
                 }
             }
             samples += try encoder.encode(picture, presentationTime: MediaTime(value: Int64(index), timescale: 30), keyframe: index % 5 == 0)
