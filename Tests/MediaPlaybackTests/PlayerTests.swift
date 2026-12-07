@@ -227,6 +227,120 @@ final class TestAudioOutput: AudioOutput {
         }
     }
 
+    @Test func playsFasterAndSlowerByTheHostClock() throws {
+        try withMovie(audio: false) { path in
+            let clock = ManualClock()
+            let player = try Player(url: path, clock: clock)
+            #expect(player.rate == 1)
+            try player.setRate(2)
+            #expect(player.rate == 2)
+            #expect(frame(try player.update()) == 0)
+            player.play()
+            // Twice as far in the media as the clock went.
+            clock.now = Self.seconds(200)
+            #expect(frame(try player.update()) == 12)
+            #expect(near(player.currentTime, 400))
+            // From there, half as far.
+            try player.setRate(0.5)
+            #expect(near(player.currentTime, 400))
+            clock.now = Self.seconds(600)
+            #expect(frame(try player.update()) == 18)
+            #expect(near(player.currentTime, 600))
+            // Paused, the rate is kept, and time stays.
+            player.pause()
+            try player.setRate(4)
+            clock.now = Self.seconds(900)
+            #expect(near(player.currentTime, 600))
+            player.play()
+            clock.now = Self.seconds(950)
+            #expect(near(player.currentTime, 800))
+            // Rates it can't play are brought to those it can.
+            try player.setRate(100)
+            #expect(player.rate == 4)
+            try player.setRate(0.001)
+            #expect(player.rate == 0.25)
+        }
+    }
+
+    @Test func followsTheSoundAtARate() throws {
+        try withMovie { path in
+            let output = TestAudioOutput()
+            let clock = ManualClock()
+            let player = try Player(url: path, audioOutput: output, clock: clock)
+            try player.setRate(2)
+            try player.update()
+            player.play()
+            // A tenth of a second of the output's sound is two of the
+            // media's.
+            output.play(Self.seconds(100))
+            #expect(frame(try player.update()) == 6)
+            #expect(near(player.currentTime, 200))
+            // Still queued ahead, as the output plays it: the rest of the
+            // file's second, which lasts half as long.
+            #expect(output.queued.seconds > 0.35)
+
+            // To the end: about half a second of sound in all. The host's
+            // clock goes on from where the sound runs out, a little before
+            // or after the last picture's end.
+            var played = 0.1
+            var shown: [Int] = []
+            for _ in 0..<200 where player.state == .playing {
+                if let number = frame(try player.update()), shown.last != number { shown.append(number) }
+                let before = output.queued
+                output.play(Self.seconds(10))
+                clock.now = clock.now + Self.seconds(10)
+                played += (before - output.queued).seconds
+            }
+            #expect(player.state == .ended)
+            #expect(shown.last == 29)
+            #expect(shown == shown.sorted())
+            #expect(abs(played - 0.5) < 0.06, "\(played) seconds of sound")
+        }
+    }
+
+    @Test func changesItsRateWhileItPlays() throws {
+        try withMovie { path in
+            let output = TestAudioOutput()
+            let player = try Player(url: path, audioOutput: output, clock: ManualClock())
+            try player.update()
+            player.play()
+            output.play(Self.seconds(200))
+            try player.update()
+            #expect(near(player.currentTime, 200))
+
+            // The sound queued is queued again, from where it is, to last
+            // half as long.
+            let queuedBefore = output.queued
+            try player.setRate(2)
+            #expect(output.flushes == 1)
+            #expect(!output.isPaused)
+            #expect(abs(player.currentTime.seconds - 0.2) < 0.005, "\(player.currentTime.seconds)")
+            try player.update()
+            #expect(output.queued.seconds > 0.3)
+            #expect(output.queued.seconds < queuedBefore.seconds + 0.3)
+            output.play(Self.seconds(100))
+            #expect(abs(player.currentTime.seconds - 0.4) < 0.005, "\(player.currentTime.seconds)")
+            #expect(frame(try player.update()) == 12)
+
+            // And again at its own rate, as it was decoded.
+            try player.setRate(1)
+            #expect(output.flushes == 2)
+            #expect(abs(player.currentTime.seconds - 0.4) < 0.005, "\(player.currentTime.seconds)")
+            try player.update()
+            output.play(Self.seconds(100))
+            #expect(abs(player.currentTime.seconds - 0.5) < 0.005, "\(player.currentTime.seconds)")
+            #expect(frame(try player.update()) == 15)
+
+            // A seek keeps the rate.
+            try player.setRate(0.5)
+            player.seek(to: Self.seconds(600))
+            #expect(frame(try player.update()) == 18)
+            #expect(near(player.currentTime, 600))
+            output.play(Self.seconds(100))
+            #expect(abs(player.currentTime.seconds - 0.65) < 0.005, "\(player.currentTime.seconds)")
+        }
+    }
+
     @Test func playsNoSoundWithoutAnOutput() throws {
         try withMovie { path in
             let player = try Player(url: path, clock: ManualClock())
