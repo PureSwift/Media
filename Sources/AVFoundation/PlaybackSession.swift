@@ -30,6 +30,7 @@ internal final class PlaybackSession: @unchecked Sendable {
     // Guarded by the condition.
     private var isCancelled = false
     private var wantsPlay: Bool
+    private var rate: Double
     private var seeks: [(time: CMTime, handler: SeekHandler?)] = []
 
     /// How long the thread sleeps between looks at the clock while playing.
@@ -39,11 +40,12 @@ internal final class PlaybackSession: @unchecked Sendable {
     /// took a picture in the GPU's buffers.
     private static let importTick: TimeInterval = 0.1
 
-    init(item: AVPlayerItem, surface: ExternalSurface, owner: AVPlayer, wantsPlay: Bool) {
+    init(item: AVPlayerItem, surface: ExternalSurface, owner: AVPlayer, wantsPlay: Bool, rate: Double = 1) {
         self.item = item
         self.surface = surface
         self.owner = owner
         self.wantsPlay = wantsPlay
+        self.rate = rate
     }
 
     func start() {
@@ -68,6 +70,14 @@ internal final class PlaybackSession: @unchecked Sendable {
             wantsPlay = playing
             condition.signal()
         }
+        condition.unlock()
+    }
+
+    /// Plays at `rate` times the item's own rate, from where it is.
+    func setRate(_ rate: Double) {
+        condition.lock()
+        self.rate = rate
+        condition.signal()
         condition.unlock()
     }
 
@@ -165,6 +175,7 @@ internal final class PlaybackSession: @unchecked Sendable {
             let pending = seeks
             seeks = []
             let wants = wantsPlay
+            let rate = rate
             condition.unlock()
             guard !cancelled else {
                 pending.forEach { $0.handler?(false) }
@@ -191,6 +202,10 @@ internal final class PlaybackSession: @unchecked Sendable {
                 if isPlaying { player.play() }
                 shown = nil
             }
+
+            // The rate asked for, also of a player just opened again; where
+            // the sound can't be played at it, the rate stays as it was.
+            if player.rate != rate { try? player.setRate(rate) }
 
             // Only the last of several seeks is made.
             pending.dropLast().forEach { $0.handler?(false) }
