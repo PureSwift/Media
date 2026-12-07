@@ -38,6 +38,26 @@ import Testing
         #expect(output.queuedDuration == .zero)
     }
 
+    @Test func keepsItsGain() throws {
+        let output = try SDLAudioOutput()
+        #expect(output.gain == 1)
+        // Set before there's a stream, and kept by the one opened.
+        output.gain = 0.25
+        try output.open(format)
+        #expect(output.gain == 0.25)
+        output.gain = 0
+        #expect(output.gain == 0)
+        // Still taken, and played, silent.
+        try output.enqueue(silence(0.1))
+        #expect(output.queuedDuration == MediaTime(value: 4800, timescale: 48000))
+        output.gain = -1
+        #expect(output.gain == 0)
+        // A stream opened again is as loud.
+        output.gain = 0.5
+        try output.open(format)
+        #expect(output.gain == 0.5)
+    }
+
     @Test func playsWhenResumed() throws {
         let output = try SDLAudioOutput()
         try output.open(format)
