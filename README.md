@@ -225,6 +225,16 @@ for await status in item.statusUpdates where status == .readyToPlay {
 }
 ```
 
+`AVQueuePlayer` plays items one after another, and `AVPlayerLooper` one over
+and over in it. Each is opened when its turn comes, so there's a moment
+between one's end and the next one's start:
+
+```swift
+let player = AVQueuePlayer(items: [first, second])
+player.insert(third, after: nil)
+player.play()
+```
+
 `AVPlayer.rateDidChangeNotification` is posted as Apple's is. `seek(to:)` is
 exact, and `play` at an item's end starts it again. A seek given a `toleranceBefore`
 lands on the keyframe at or before its time when that's within the
