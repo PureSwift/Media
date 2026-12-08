@@ -275,6 +275,11 @@ internal final class PlaybackSession: @unchecked Sendable {
             pending.last?.handler?(true)
 
             let ended = isPlaying && player.state == .ended
+            if ended, owner?.sessionEnded(self) == true {
+                // The player went on to its next item: this one is done.
+                NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+                break
+            }
             if ended {
                 isPlaying = false
                 condition.lock()
