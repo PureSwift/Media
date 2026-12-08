@@ -31,7 +31,8 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     public enum ActionAtItemEnd: Int, Hashable, Sendable {
-        /// For a queue of items, which this player doesn't have: as `pause`.
+        /// An `AVQueuePlayer` goes on to its next item, playing; a player
+        /// without a queue pauses.
         case advance = 0
         case pause = 1
         /// As `pause`: an item that has ended has nothing more to play.
@@ -50,6 +51,8 @@ public class AVPlayer: NSObject, @unchecked Sendable {
 
     // Guarded by the lock.
     private var session: PlaybackSession?
+    /// The items to play after the current one, in a player with a queue.
+    private var upcoming: [AVPlayerItem] = []
     /// Whether to play, while there's no item to.
     private var wantsPlay = false
     /// The rate it plays at, when it plays, and the rate `play` plays at.
@@ -103,15 +106,51 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     /// Plays `item` in place of the current one, or nothing. An item plays
-    /// in one player only.
+    /// in one player only. In a player with a queue, the items after the
+    /// current one stay, and the next is played in place of nothing.
     public func replaceCurrentItem(with item: AVPlayerItem?) {
-        if let item {
-            precondition(item.claim(by: ObjectIdentifier(self)), "An AVPlayerItem cannot be associated with more than one instance of AVPlayer")
+        if let item { claim(item) }
+        updateQueue { queue in
+            guard queue.first !== item else { return nil }
+            guard let item else {
+                queue.removeFirst()
+                return nil
+            }
+            queue.removeAll { $0 === item }
+            if queue.isEmpty {
+                queue = [item]
+            } else {
+                queue[0] = item
+            }
+            return nil
         }
+    }
+
+    /// Takes the item for this player: one plays in one player only.
+    internal func claim(_ item: AVPlayerItem) {
+        precondition(item.claim(by: ObjectIdentifier(self)), "An AVPlayerItem cannot be associated with more than one instance of AVPlayer")
+    }
+
+    /// The current item, and those to play after it.
+    internal var queuedItems: [AVPlayerItem] {
+        locked { (session.map { [$0.item] } ?? []) + upcoming }
+    }
+
+    /// Whether it has a queue, and goes on to the next item at one's end.
+    internal var hasQueue: Bool { false }
+
+    /// Changes the current item and those after it, as one list, and plays
+    /// the first where that's another than before: playing or not as
+    /// `change` returns, or as it was, for nil.
+    internal func updateQueue(_ change: (inout [AVPlayerItem]) -> Bool?) {
         let (old, new): (PlaybackSession?, PlaybackSession?) = locked {
+            var queue = (session.map { [$0.item] } ?? []) + upcoming
+            let plays = change(&queue)
+            upcoming = Array(queue.dropFirst())
+            let item = queue.first
             guard session?.item !== item else { return (nil, nil) }
             let old = session
-            let playing = old?.isPlayRequested ?? wantsPlay
+            let playing = plays ?? old?.isPlayRequested ?? wantsPlay
             wantsPlay = playing
             session = item.map {
                 PlaybackSession(
@@ -328,6 +367,21 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     internal func sessionChanged(_ session: PlaybackSession) {
         guard locked({ self.session === session }) else { return }
         notifyChange()
+    }
+
+    /// The session's item played to its end. Returns whether the player
+    /// went on from it: to the next in its queue, playing, or to nothing
+    /// after the last, paused. The session is done with when it did.
+    internal func sessionEnded(_ session: PlaybackSession) -> Bool {
+        guard hasQueue else { return false }
+        var advanced = false
+        updateQueue { queue in
+            guard endAction == .advance, queue.first === session.item else { return nil }
+            queue.removeFirst()
+            advanced = true
+            return !queue.isEmpty
+        }
+        return advanced
     }
 
     /// Playback is at `time`, having started, stopped or been moved there
