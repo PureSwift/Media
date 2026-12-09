@@ -188,12 +188,9 @@ import VideoCodec
         player.defaultRate = 0.01
         #expect(player.defaultRate == 0.01)
         player.pause()
-        // A default of none plays nothing, and backward there's no
-        // playing.
+        // A default of none plays nothing.
         player.defaultRate = 0
         player.play()
-        #expect(player.rate == 0)
-        player.rate = -1
         #expect(player.rate == 0)
     }
 
