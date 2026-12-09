@@ -65,11 +65,11 @@ final class TestAudioOutput: AudioOutput {
     }
 
     /// Writes the file to a directory of its own, and plays it with `body`.
-    private func withMovie<T>(audio: Bool = true, _ body: (String) throws -> T) throws -> T {
+    private func withMovie<T>(audio: Bool = true, named name: String = "movie.mkv", _ body: (String) throws -> T) throws -> T {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PlayerTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let path = directory.appendingPathComponent("movie.mkv").path
+        let path = directory.appendingPathComponent(name).path
 
         let video = try VideoEncoder(settings: VideoEncoder.Settings(
             codec: .mpeg4Video, width: 32, height: 32, timescale: 30, keyframeInterval: 5
@@ -281,6 +281,101 @@ final class TestAudioOutput: AudioOutput {
             clock.now = Self.seconds(2000)
             #expect(frame(try player.update()) == 29)
             #expect(player.state == .ended)
+        }
+    }
+
+    @Test func playsBackwardByTheHostClock() throws {
+        try withMovie(audio: false) { path in
+            let clock = ManualClock()
+            let player = try Player(url: path, clock: clock)
+            player.seek(to: Self.seconds(800))
+            #expect(frame(try player.update()) == 24)
+            try player.setRate(-1)
+            #expect(player.rate == -1)
+            #expect(player.hasMoreToPlay)
+            player.play()
+            // As far back as the clock went on: through a keyframe, and
+            // pictures coded from those before them.
+            for (milliseconds, picture) in [(100, 21), (200, 18), (300, 15), (333, 14), (500, 9)] as [(Int64, Int)] {
+                clock.now = Self.seconds(milliseconds)
+                #expect(frame(try player.update()) == picture, "at \(milliseconds) ms")
+            }
+            #expect(near(player.currentTime, 300))
+            // Twice as fast, from there.
+            try player.setRate(-2)
+            clock.now = Self.seconds(600)
+            #expect(frame(try player.update()) == 3)
+            // Forward again, from there.
+            try player.setRate(1)
+            #expect(near(player.currentTime, 100))
+            clock.now = Self.seconds(800)
+            #expect(frame(try player.update()) == 9)
+            #expect(player.state == .playing)
+            // Backward to its start, where it has ended, and plays no
+            // further that way.
+            try player.setRate(-1)
+            clock.now = Self.seconds(1200)
+            #expect(frame(try player.update()) == 0)
+            #expect(player.state == .ended)
+            #expect(player.currentTime == .zero)
+            #expect(!player.hasMoreToPlay)
+            // Forward it plays from there.
+            try player.setRate(1)
+            #expect(player.hasMoreToPlay)
+            player.play()
+            clock.now = Self.seconds(1400)
+            #expect(frame(try player.update()) == 6)
+            // Played to its end, there's more to play backward.
+            clock.now = Self.seconds(2600)
+            try player.update()
+            #expect(player.state == .ended)
+            #expect(!player.hasMoreToPlay)
+            try player.setRate(-1)
+            #expect(player.hasMoreToPlay)
+            player.play()
+            clock.now = Self.seconds(2800)
+            #expect(frame(try player.update()) == 24)
+        }
+    }
+
+    /// MP4 times its pictures in their own units, so a time just short of
+    /// a keyframe's is, to the file, the keyframe's.
+    @Test func playsBackwardFromJustBeforeAKeyframe() throws {
+        try withMovie(audio: false, named: "movie.mp4") { path in
+            let clock = ManualClock()
+            let player = try Player(url: path, clock: clock)
+            player.seek(to: MediaTime(value: 25, timescale: 30) - MediaTime(value: 7, timescale: 1_000_000))
+            try player.update()
+            try player.setRate(-1)
+            player.play()
+            #expect(frame(try player.update()) == 24)
+            #expect(player.state == .playing)
+            clock.now = Self.seconds(100)
+            #expect(frame(try player.update()) == 21)
+        }
+    }
+
+    @Test func backwardThereIsNoSound() throws {
+        try withMovie { path in
+            let clock = ManualClock()
+            let output = TestAudioOutput()
+            let player = try Player(url: path, audioOutput: output, clock: clock)
+            player.seek(to: Self.seconds(800))
+            try player.update()
+            try player.setRate(-1)
+            let flushes = output.flushes
+            output.enqueued = []
+            player.play()
+            clock.now = Self.seconds(300)
+            #expect(frame(try player.update()) == 15)
+            #expect(output.enqueued.isEmpty)
+            #expect(near(player.currentTime, 500))
+            // Forward again, it's heard from there.
+            try player.setRate(1)
+            try player.update()
+            #expect(output.flushes > flushes)
+            let first = try #require(output.enqueued.first)
+            #expect(abs(first.presentationTime.seconds - 0.5) < 0.05)
         }
     }
 
