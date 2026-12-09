@@ -12,8 +12,8 @@ import MediaPlayback
 /// playback is, the item's notifications when it ends, and the streams of
 /// updates what the player is doing as it changes.
 ///
-/// An item plays at a quarter of its own rate to four times it, its sound
-/// at the same pitch. As with Apple's, `play` at an item's end plays
+/// An item plays at a thirty-second of its own rate to thirty-two times
+/// it, its sound at the same pitch; not backward, as Apple's does. As with Apple's, `play` at an item's end plays
 /// nothing, and the player is paused again at once: seek back first.
 public class AVPlayer: NSObject, @unchecked Sendable {
 
@@ -181,8 +181,8 @@ public class AVPlayer: NSObject, @unchecked Sendable {
             prerolled = nil
             session = item.map {
                 PlaybackSession(
-                    item: $0, surface: surface, owner: self, wantsPlay: playing, rate: Double(playRate),
-                    volume: Double(playVolume), isMuted: playMuted,
+                    item: $0, surface: surface, owner: self, wantsPlay: playing, rate: heardRate,
+                    volume: heardVolume, isMuted: playMuted,
                     lane: OutputLane(make: makeOutput ?? PlaybackSession.sdlOutput)
                 )
             }
@@ -212,14 +212,14 @@ public class AVPlayer: NSObject, @unchecked Sendable {
 
     // MARK: Playing
 
-    /// Plays at `defaultRate`.
+    /// Plays at `defaultRate`; not at all, when that's zero or below.
     public func play() {
-        setPlaying(true, atRate: defaultRate)
+        rate = defaultRate
     }
 
     /// Plays at `rate` times the item's own rate, now.
     public func playImmediately(atRate rate: Float) {
-        setPlaying(true, atRate: rate)
+        self.rate = rate
     }
 
     public func pause() {
@@ -228,8 +228,9 @@ public class AVPlayer: NSObject, @unchecked Sendable {
 
     /// The rate it plays at while playing, or asked to, where 1 is the
     /// item's own, and 0 while paused. Setting a rate above zero plays at
-    /// it, brought within `AVPlayer.rates`, and zero pauses: there's no
-    /// playing backward.
+    /// it, and zero pauses. As Apple's, it says the rate it was given; one
+    /// outside `AVPlayer.rates` is played at the nearest within. Unlike
+    /// Apple's, there's no playing backward: a rate below zero pauses.
     public var rate: Float {
         get { locked { (session?.isPlayRequested ?? wantsPlay) ? playRate : 0 } }
         set { newValue > 0 ? setPlaying(true, atRate: newValue) : setPlaying(false) }
@@ -238,21 +239,31 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     /// The rate `play` plays at: 1, the item's own, unless set.
     public var defaultRate: Float {
         get { locked { playDefaultRate } }
-        set { locked { playDefaultRate = AVPlayer.playable(newValue) } }
+        set { locked { playDefaultRate = newValue } }
     }
 
-    /// The rates an item plays at: a quarter of its own, to four times.
-    public static let rates: ClosedRange<Float> = 0.25...4
+    /// The rates an item plays at: a thirty-second of its own, to
+    /// thirty-two times.
+    public static let rates: ClosedRange<Float> = (1.0 / 32)...32
 
-    private static func playable(_ rate: Float) -> Float {
-        min(max(rate, rates.lowerBound), rates.upperBound)
+    /// The rate the item is played at, for the rate asked for. Called
+    /// with the lock.
+    private var heardRate: Double {
+        Double(min(max(playRate, AVPlayer.rates.lowerBound), AVPlayer.rates.upperBound))
+    }
+
+    /// How loud the item is played, for the volume asked for: no louder
+    /// than it is. Called with the lock.
+    private var heardVolume: Double {
+        Double(min(max(playVolume, 0), 1))
     }
 
     /// How loud the sound plays: as the item has it at 1, the loudest,
-    /// down to silent at 0. A volume outside those is brought inside.
+    /// down to silent at 0. As Apple's, it says the volume it was given;
+    /// one outside those is played as the nearest of them.
     public var volume: Float {
         get { locked { playVolume } }
-        set { setSound { playVolume = newValue.isNaN ? playVolume : min(max(newValue, 0), 1) } }
+        set { setSound { playVolume = newValue.isNaN ? playVolume : newValue } }
     }
 
     /// Whether the sound isn't heard, whatever the `volume`, which is kept.
@@ -264,10 +275,10 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     private func setSound(_ change: () -> Void) {
         let (session, ahead, volume, muted) = locked {
             change()
-            return (self.session, prerolled, playVolume, playMuted)
+            return (self.session, prerolled, heardVolume, playMuted)
         }
-        session?.setVolume(Double(volume), isMuted: muted)
-        ahead?.setVolume(Double(volume), isMuted: muted)
+        session?.setVolume(volume, isMuted: muted)
+        ahead?.setVolume(volume, isMuted: muted)
         notifyChange()
     }
 
@@ -297,32 +308,32 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     private func setPlaying(_ playing: Bool, atRate rate: Float? = nil) {
-        let (session, playRate, rateChanged, tells): (PlaybackSession?, Float, Bool, Bool) = locked {
+        let (session, heard, rateChanged, tells): (PlaybackSession?, Double, Bool, Bool) = locked {
             wantsPlay = playing
             let old = self.playRate
-            if let rate { self.playRate = AVPlayer.playable(rate) }
+            if let rate { self.playRate = rate }
             // The rate asked for is told of now, whatever the item makes
             // of it: at its end it's paused again at once, and told of
             // again.
             let asked = playing ? self.playRate : 0
             defer { toldRate = asked }
-            return (self.session, self.playRate, self.playRate != old, asked != toldRate)
+            return (self.session, heardRate, self.playRate != old, asked != toldRate)
         }
         if tells {
             NotificationCenter.default.post(name: AVPlayer.rateDidChangeNotification, object: self)
         }
         // What was queued is queued again at the new rate.
         if rateChanged { dropPrerolled() }
-        if rate != nil { session?.setRate(Double(playRate)) }
+        if rate != nil { session?.setRate(heard) }
         session?.setPlaying(playing)
         notifyChange()
     }
 
     // MARK: Time
 
-    /// Where playback is; zero with no item.
+    /// Where playback is; not a time, with no item, as Apple's.
     public func currentTime() -> CMTime {
-        currentItem?.currentTime() ?? .zero
+        currentItem?.currentTime() ?? .invalid
     }
 
     /// Moves to `time`, showing the picture then: exactly, unlike Apple's,
@@ -469,8 +480,8 @@ public class AVPlayer: NSObject, @unchecked Sendable {
             guard hasQueue, endAction == .advance, self.session === session, prerolled == nil else { return nil }
             guard let next = upcoming.first else { return nil }
             let ahead = PlaybackSession(
-                item: next, surface: surface, owner: self, wantsPlay: false, rate: Double(playRate),
-                volume: Double(playVolume), isMuted: playMuted,
+                item: next, surface: surface, owner: self, wantsPlay: false, rate: heardRate,
+                volume: heardVolume, isMuted: playMuted,
                 lane: OutputLane(after: session.lane), isStandby: true
             )
             prerolled = ahead
