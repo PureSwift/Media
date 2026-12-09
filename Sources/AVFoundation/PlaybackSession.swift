@@ -405,6 +405,7 @@ internal final class PlaybackSession: @unchecked Sendable {
         seeks = []
         condition.unlock()
         pending.forEach { $0.handler?(false) }
-        owner?.sessionChanged(self)
+        // A queue goes on to its next item.
+        if owner?.sessionFailed(self) != true { owner?.sessionChanged(self) }
     }
 }
