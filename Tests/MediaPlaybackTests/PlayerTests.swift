@@ -313,9 +313,9 @@ final class TestAudioOutput: AudioOutput {
             #expect(near(player.currentTime, 800))
             // Rates it can't play are brought to those it can.
             try player.setRate(100)
-            #expect(player.rate == 4)
+            #expect(player.rate == 32)
             try player.setRate(0.001)
-            #expect(player.rate == 0.25)
+            #expect(player.rate == 1.0 / 32)
         }
     }
 
