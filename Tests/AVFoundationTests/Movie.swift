@@ -15,7 +15,8 @@ import VideoCodec
 /// Given colors, every picture is the same instead: an upright stripe of
 /// each, side by side, in the matrix and range the movie says it's in.
 ///
-/// With sound, where told: a second of a tone in stereo, as AAC.
+/// With sound, where told: a second of a tone as AAC, in stereo, or in
+/// mono.
 final class Movie {
 
     /// A color as video has it: luma, and the two differences from it.
@@ -60,7 +61,7 @@ final class Movie {
     init(
         codec: CodecType = .mpeg4Video, width: Int = 64, height: Int = 32,
         color: ColorInfo = .bt709, stripes: [YUV]? = nil, onlyTheMiddleChanges: Bool = false,
-        sound: Bool = false
+        sound: Bool = false, mono: Bool = false
     ) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("AVFoundationTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -102,13 +103,17 @@ final class Movie {
         var packets: [SampleBuffer] = []
         var soundTrack = 0
         if sound {
-            let encoder = try AudioEncoder(settings: AudioEncoder.Settings(codec: .aac, sampleRate: 48000, channelLayout: .stereo))
-            let pcm = AudioFormat.linearPCM(sampleRate: 48000, channelLayout: .stereo, layout: .float32)
+            let layout: ChannelLayout = mono ? .mono : .stereo
+            let encoder = try AudioEncoder(settings: AudioEncoder.Settings(codec: .aac, sampleRate: 48000, channelLayout: layout))
+            let pcm = AudioFormat.linearPCM(sampleRate: 48000, channelLayout: layout, layout: .float32)
             for chunk in 0..<10 {
                 var bytes: [UInt8] = []
                 for frame in 0..<4800 {
                     let value = Float(Movie.loudness * sin(Double(chunk * 4800 + frame) * 0.05))
-                    withUnsafeBytes(of: value.bitPattern.littleEndian) { bytes += $0; bytes += $0 }
+                    withUnsafeBytes(of: value.bitPattern.littleEndian) {
+                        bytes += $0
+                        if !mono { bytes += $0 }
+                    }
                 }
                 packets += try encoder.encode(SampleBuffer(
                     content: .data(BlockBuffer(bytes: bytes)), format: .audio(pcm),
@@ -191,6 +196,9 @@ final class HeardOutput: AudioOutput, @unchecked Sendable {
     private var loudness: Double = 1
     private var given: Double = 0
     private var loudest: Float = 0
+    private var opened = 0
+    private var dry = false
+    private var silences = 0
 
     /// How many seconds of sound it has played, or has still to.
     var seconds: Double {
@@ -202,13 +210,29 @@ final class HeardOutput: AudioOutput, @unchecked Sendable {
         lock.withLock { loudest }
     }
 
+    /// How many times it was opened.
+    var opens: Int {
+        lock.withLock { opened }
+    }
+
+    /// How many times it had nothing to play, playing, and was then given
+    /// more: the gaps in what was heard.
+    var gaps: Int {
+        lock.withLock { silences }
+    }
+
     func open(_ format: AudioFormat) throws {
-        lock.withLock { self.format = format }
+        lock.withLock {
+            self.format = format
+            opened += 1
+        }
     }
 
     func enqueue(_ pcm: SampleBuffer) throws {
         lock.withLock {
             drain()
+            if dry { silences += 1 }
+            dry = false
             queued += pcm.duration.seconds
             given += pcm.duration.seconds
             pcm.data?.withUnsafeBytes { bytes in
@@ -248,13 +272,20 @@ final class HeardOutput: AudioOutput, @unchecked Sendable {
             drain()
             given -= queued
             queued = 0
+            dry = false
         }
     }
 
     /// Plays what's queued for as long as it's been since it last did.
     private func drain() {
         let now = Date()
-        if !paused { queued = max(0, queued - now.timeIntervalSince(drained)) }
+        if !paused, queued > 0 {
+            queued -= now.timeIntervalSince(drained)
+            if queued <= 0 {
+                queued = 0
+                dry = true
+            }
+        }
         drained = now
     }
 }
