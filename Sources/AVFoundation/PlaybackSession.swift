@@ -12,6 +12,12 @@ import VideoCodec
 /// to the player's surface: in the GPU's own buffers when it was decoded
 /// there and the compositor shows them, and converted to BGRA when not.
 ///
+/// In a queue, the item after the one playing is opened ahead of its turn,
+/// and stands by: its first picture decoded and its sound ready, nothing
+/// shown. Its sound is queued behind the last of the sound before it where
+/// the two can share a stream, and when its turn comes it's playing
+/// already.
+///
 /// The player tells it what to do from any thread; everything of
 /// PureSwift/Media's is made and used on the session's thread only.
 internal final class PlaybackSession: @unchecked Sendable {
@@ -19,6 +25,9 @@ internal final class PlaybackSession: @unchecked Sendable {
     typealias SeekHandler = @Sendable (Bool) -> Void
 
     let item: AVPlayerItem
+
+    /// Where its sound goes.
+    let lane: OutputLane
 
     private let surface: ExternalSurface
 
@@ -29,6 +38,12 @@ internal final class PlaybackSession: @unchecked Sendable {
 
     // Guarded by the condition.
     private var isCancelled = false
+    /// Opened ahead of its turn, which hasn't come.
+    private var isStandby: Bool
+    /// Its turn just came.
+    private var isPromoted = false
+    /// Standing by, its sound may follow the sound before it.
+    private var goesLive = false
     private var wantsPlay: Bool
     private var rate: Double
     private var volume: Double
@@ -44,19 +59,25 @@ internal final class PlaybackSession: @unchecked Sendable {
     /// took a picture in the GPU's buffers.
     private static let importTick: TimeInterval = 0.1
 
+    /// How long before an item's end the next is opened, as the clock
+    /// runs.
+    private static let lead: TimeInterval = 1
+
     /// Makes what the sound goes to, in place of SDL's device, or nothing
     /// for none.
-    typealias OutputMaker = @Sendable () -> (any AudioOutput)?
+    typealias OutputMaker = OutputLane.Maker
 
-    private let makeOutput: OutputMaker?
+    /// SDL's default playback device.
+    static let sdlOutput: OutputMaker = { try? SDLAudioOutput() }
 
     init(
         item: AVPlayerItem, surface: ExternalSurface, owner: AVPlayer, wantsPlay: Bool,
-        rate: Double = 1, volume: Double = 1, isMuted: Bool = false, makeOutput: OutputMaker? = nil
+        rate: Double = 1, volume: Double = 1, isMuted: Bool = false, lane: OutputLane, isStandby: Bool = false
     ) {
         self.volume = volume
         self.isMuted = isMuted
-        self.makeOutput = makeOutput
+        self.lane = lane
+        self.isStandby = isStandby
         self.item = item
         self.surface = surface
         self.owner = owner
@@ -120,25 +141,54 @@ internal final class PlaybackSession: @unchecked Sendable {
         if cancelled { handler?(false) }
     }
 
-    /// Stops the thread, and the sound with it.
-    func cancel() {
+    /// Standing by: the item before it has queued the last of its sound,
+    /// and this one's may follow.
+    func goLive() {
         condition.lock()
-        isCancelled = true
+        if isStandby, !isCancelled {
+            goesLive = true
+            condition.signal()
+        }
+        condition.unlock()
+    }
+
+    /// Its turn has come: it shows its pictures, and plays or not as told.
+    func promote(playing: Bool) {
+        lane.becomeCurrent()
+        condition.lock()
+        isStandby = false
+        isPromoted = true
+        if !isCancelled { wantsPlay = playing }
         condition.signal()
         condition.unlock()
     }
 
+    /// Its turn is over, and the next item has the sound.
+    func retire() {
+        lane.retire()
+        cancel()
+    }
+
+    /// Stops the thread, and the sound with it.
+    func cancel() {
+        condition.lock()
+        isCancelled = true
+        let standby = isStandby
+        condition.signal()
+        condition.unlock()
+        if standby { lane.drop() }
+    }
+
     // MARK: The thread's
 
-    /// A player for the media, with sound through SDL where there's a
+    /// A player for the media, with sound through its lane where there's a
     /// device for it, and silent where there isn't.
     private func open(_ url: URL, exportsDMABuffers: Bool) throws -> Player {
         let location = url.isFileURL ? url.path : url.absoluteString
         var decoder = PlaybackSession.videoDecoder
         decoder.exportsDMABuffers = exportsDMABuffers && decoder.hardware != .none
         let options = Player.Options(videoDecoder: decoder)
-        let output: (any AudioOutput)? = if let makeOutput { makeOutput() } else { try? SDLAudioOutput() }
-        if let output, let player = try? Player(url: location, audioOutput: output, options: options) {
+        if let player = try? Player(url: location, audioOutput: lane, options: options) {
             return player
         }
         return try Player(url: location, options: options)
@@ -184,12 +234,16 @@ internal final class PlaybackSession: @unchecked Sendable {
         var isSettled = false
         // A picture in the GPU's buffers couldn't be published.
         var mustCopy = false
+        // Standing by, its sound can't follow the sound before it.
+        var staysHeld = false
+        // Whether to play: standing by, once its sound may follow.
+        func wanted() -> Bool { isStandby ? goesLive && !staysHeld : wantsPlay }
         while true {
             // A picture in the GPU's buffers that the compositor hasn't
             // taken yet may still be refused: looked at again shortly.
             let awaitsImport = exports && surface.hasNewFrame
             condition.lock()
-            while !isCancelled, seeks.isEmpty, !wantsPlay, !isPlaying, isSettled, !soundChanged {
+            while !isCancelled, seeks.isEmpty, !wanted(), !isPlaying, isSettled, !soundChanged, !isPromoted {
                 guard awaitsImport else {
                     condition.wait()
                     continue
@@ -197,13 +251,16 @@ internal final class PlaybackSession: @unchecked Sendable {
                 _ = condition.wait(until: Date(timeIntervalSinceNow: PlaybackSession.importTick))
                 break
             }
-            if !isCancelled, seeks.isEmpty, wantsPlay, isPlaying {
+            if !isCancelled, seeks.isEmpty, wanted(), isPlaying, !isPromoted {
                 _ = condition.wait(until: Date(timeIntervalSinceNow: PlaybackSession.tick))
             }
             let cancelled = isCancelled
             let pending = seeks
             seeks = []
-            let wants = wantsPlay
+            let standby = isStandby
+            let promoted = isPromoted
+            isPromoted = false
+            var wants = wanted()
             let rate = rate
             let volume = volume
             let isMuted = isMuted
@@ -214,10 +271,12 @@ internal final class PlaybackSession: @unchecked Sendable {
                 break
             }
 
-            if exports, !surface.acceptsPlanarFrames || mustCopy {
+            if !standby, exports, !surface.acceptsPlanarFrames || mustCopy {
                 // The compositor can't show the GPU's buffers: the item is
                 // opened again where it is, its pictures copied into memory.
                 let time = player.currentTime
+                // Its stream is opened again: nothing may be queued behind.
+                owner?.sessionReset(self)
                 do {
                     let reopened = try open(item.asset.location, exportsDMABuffers: false)
                     player.pause()
@@ -246,6 +305,11 @@ internal final class PlaybackSession: @unchecked Sendable {
             if let seek = pending.last {
                 player.seek(to: seek.time, toleranceBefore: seek.toleranceBefore)
             }
+            if standby, wants, !lane.isLive, !lane.goLive() {
+                // A stream of its own: it starts when its turn comes.
+                staysHeld = true
+                wants = false
+            }
             let changed = wants != isPlaying
             if changed {
                 wants ? player.play() : player.pause()
@@ -259,7 +323,7 @@ internal final class PlaybackSession: @unchecked Sendable {
                 NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
                 break
             }
-            if let picture = player.picture?.image as? PixelBuffer, picture !== shown {
+            if !standby, let picture = player.picture?.image as? PixelBuffer, picture !== shown {
                 if publish(picture, with: converter) {
                     shown = picture
                 } else {
@@ -274,19 +338,30 @@ internal final class PlaybackSession: @unchecked Sendable {
             }
             pending.last?.handler?(true)
 
-            let ended = isPlaying && player.state == .ended
+            let ended = !standby && isPlaying && player.state == .ended
             if ended, owner?.sessionEnded(self) == true {
                 // The player went on to its next item: this one is done.
                 NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
                 break
             }
             if ended {
+                lane.dropWhatFollows()
                 isPlaying = false
                 condition.lock()
                 wantsPlay = false
                 condition.unlock()
             }
-            owner?.sessionMoved(self, to: now, isJump: changed || ended || !pending.isEmpty)
+            if !standby {
+                owner?.sessionMoved(self, to: now, isJump: changed || ended || promoted || !pending.isEmpty)
+            }
+            if !standby, isPlaying {
+                // Near its end, the next item is opened; once the last of
+                // its sound is queued, the next item's may follow.
+                let last = player.soundRunsToItsEnd
+                let left = player.duration.isNumeric ? (player.duration - now).seconds : .infinity
+                if last || left <= PlaybackSession.lead * player.rate { owner?.sessionNearsEnd(self) }
+                if last { owner?.sessionGaveItsSound(self) }
+            }
             if ended {
                 NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
             }
