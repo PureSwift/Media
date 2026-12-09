@@ -9,8 +9,8 @@ import MediaCore
 /// holds a little back as it works: `finish` gives the last of it.
 public final class AudioTempo {
 
-    /// The rates it takes: a quarter as fast, to four times.
-    public static let rates: ClosedRange<Double> = 0.25...4
+    /// The rates it takes: a thirty-second as fast, to thirty-two times.
+    public static let rates: ClosedRange<Double> = (1.0 / 32)...32
 
     public let sampleRate: Int
 
