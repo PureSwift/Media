@@ -226,8 +226,12 @@ for await status in item.statusUpdates where status == .readyToPlay {
 ```
 
 `AVQueuePlayer` plays items one after another, and `AVPlayerLooper` one over
-and over in it. Each is opened when its turn comes, so there's a moment
-between one's end and the next one's start:
+and over in it. The next item is opened a second before its turn, and its
+sound queued behind the last of the sound before it, on the same stream, so
+one follows the other without a gap; its first picture is shown within a few
+milliseconds of that. Where the two don't share a sample rate and channels,
+or the first has no sound, or its pictures go on after its sound, the next
+item's sound starts on a stream of its own when its turn comes:
 
 ```swift
 let player = AVQueuePlayer(items: [first, second])
