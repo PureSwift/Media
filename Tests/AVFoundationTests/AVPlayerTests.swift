@@ -181,12 +181,20 @@ import VideoCodec
         #expect(player.rate == 0)
         #expect(player.timeControlStatus == .paused)
 
-        // Rates it can't play are brought to those it can.
-        player.rate = 16
-        #expect(player.rate == 4)
+        // It says the rate it was given, as Apple's, also one it plays
+        // only the nearest to.
+        player.rate = 64
+        #expect(player.rate == 64)
         player.defaultRate = 0.01
-        #expect(player.defaultRate == 0.25)
+        #expect(player.defaultRate == 0.01)
         player.pause()
+        // A default of none plays nothing, and backward there's no
+        // playing.
+        player.defaultRate = 0
+        player.play()
+        #expect(player.rate == 0)
+        player.rate = -1
+        #expect(player.rate == 0)
     }
 
     /// H.264 at a size a GPU decodes. With `MEDIA_TEST_VAAPI=1` it must be
@@ -354,10 +362,13 @@ import VideoCodec
         #expect(player.volume == 0.5)
         player.isMuted = false
         #expect(await eventually { output.gain == 0.5 })
+        // It says the volume it was given, as Apple's, and is no louder
+        // than the item.
         player.volume = 3
-        #expect(player.volume == 1)
+        #expect(player.volume == 3)
+        #expect(await eventually { output.gain == 1 })
         player.volume = -1
-        #expect(player.volume == 0)
+        #expect(player.volume == -1)
         #expect(await eventually { output.gain == 0 })
         player.volume = 0.25
 
@@ -527,7 +538,7 @@ import VideoCodec
 
         player.replaceCurrentItem(with: nil)
         #expect(player.currentItem == nil)
-        #expect(player.currentTime() == .zero)
+        #expect(!player.currentTime().isValid)
         // A clear pixel in place of the last picture.
         #expect(player.surface.pixelSize == CGSize(width: 1, height: 1))
         #expect(!player.surface.isOpaque)
