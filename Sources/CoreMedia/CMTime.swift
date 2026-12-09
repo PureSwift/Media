@@ -15,6 +15,9 @@ public typealias CMTimeValue = Int64
 
 public typealias CMTimeScale = Int32
 
+/// A track's number in its asset.
+public typealias CMPersistentTrackID = Int32
+
 /// How a time is rounded to another timescale.
 public enum CMTimeRoundingMethod: UInt32, Hashable, Sendable {
     case roundHalfAwayFromZero = 1
