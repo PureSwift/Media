@@ -297,11 +297,19 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     private func setPlaying(_ playing: Bool, atRate rate: Float? = nil) {
-        let (session, playRate, rateChanged): (PlaybackSession?, Float, Bool) = locked {
+        let (session, playRate, rateChanged, tells): (PlaybackSession?, Float, Bool, Bool) = locked {
             wantsPlay = playing
             let old = self.playRate
             if let rate { self.playRate = AVPlayer.playable(rate) }
-            return (self.session, self.playRate, self.playRate != old)
+            // The rate asked for is told of now, whatever the item makes
+            // of it: at its end it's paused again at once, and told of
+            // again.
+            let asked = playing ? self.playRate : 0
+            defer { toldRate = asked }
+            return (self.session, self.playRate, self.playRate != old, asked != toldRate)
+        }
+        if tells {
+            NotificationCenter.default.post(name: AVPlayer.rateDidChangeNotification, object: self)
         }
         // What was queued is queued again at the new rate.
         if rateChanged { dropPrerolled() }
