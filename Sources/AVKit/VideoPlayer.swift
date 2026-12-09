@@ -108,8 +108,17 @@ internal final class PlayerModel: ObservableObject, @unchecked Sendable {
         player.isMuted = volume <= 0
     }
 
+    /// Pauses, or plays: from the start, at the item's end, where the
+    /// player itself would play nothing.
     func togglePlaying() {
-        isPlaying ? player.pause() : player.play()
+        guard !isPlaying else {
+            player.pause()
+            return
+        }
+        // Within a tenth of a second of it: the last picture's time is
+        // before the item's end, and the file's length may be past it.
+        if let duration, time >= duration - 0.1 { player.seek(to: .zero) }
+        player.play()
     }
 
     func seek(to seconds: Double) {
