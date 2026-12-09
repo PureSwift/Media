@@ -266,13 +266,26 @@ import Testing
         #expect(player.currentItem === items[0])
         #expect(player.items() == items)
 
-        // And a player without a queue pauses, whatever it's told.
-        let item = AVPlayerItem(url: movie.url)
-        let single = AVPlayer(playerItem: item)
-        single.actionAtItemEnd = .advance
-        single.playImmediately(atRate: 4)
-        #expect(await eventually { single.rate == 0 && item.currentTime().seconds > 0.9 })
-        #expect(single.currentItem === item)
+        // Asked to play there, it plays nothing, and doesn't go on.
+        player.play()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(player.rate == 0)
+        #expect(player.currentItem === items[0])
+
+        // Told to do nothing, it stays on the item, still playing, until
+        // it's sent on.
+        let others = (0..<2).map { _ in AVPlayerItem(url: movie.url) }
+        let staying = AVQueuePlayer(items: others)
+        staying.actionAtItemEnd = .none
+        staying.playImmediately(atRate: 4)
+        #expect(await eventually { others[0].currentTime().seconds > 1.2 })
+        #expect(staying.currentItem === others[0])
+        #expect(staying.rate == 4)
+        staying.advanceToNextItem()
+        #expect(staying.currentItem === others[1])
+        #expect(await eventually { others[1].currentTime().seconds > 1.2 })
+        #expect(staying.rate == 4)
+        staying.pause()
     }
 
     @Test func anItemIsLooped() async throws {
