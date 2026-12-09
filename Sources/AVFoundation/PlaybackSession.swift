@@ -327,7 +327,10 @@ internal final class PlaybackSession: @unchecked Sendable {
             // Only the last of several seeks is made.
             pending.dropLast().forEach { $0.handler?(false) }
             if let seek = pending.last {
-                player.seek(to: seek.time, toleranceBefore: seek.toleranceBefore)
+                // No further than its end, as Apple's.
+                let end = player.duration
+                let time = end.isNumeric && seek.time.isNumeric ? min(seek.time, end) : seek.time
+                player.seek(to: time, toleranceBefore: seek.toleranceBefore)
                 if pastEnd != nil {
                     // Back in the item, playing as it was.
                     pastEnd = nil
