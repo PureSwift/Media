@@ -42,7 +42,7 @@ import Testing
         return Double(crossings) * Double(sampleRate) / Double(middle.count)
     }
 
-    @Test(arguments: [0.25, 0.5, 0.75, 1, 1.5, 2, 4]) func soundLastsAsItsRateSaysAtTheSamePitch(_ rate: Double) throws {
+    @Test(arguments: [0.0625, 0.25, 0.5, 0.75, 1, 1.5, 2, 4, 16]) func soundLastsAsItsRateSaysAtTheSamePitch(_ rate: Double) throws {
         let output = try stretched(sine(seconds: 2), rate: rate)
         let seconds = Double(output.count) / Double(sampleRate)
         #expect(abs(seconds - 2 / rate) < 0.05 * 2 / rate, "\(seconds) seconds at \(rate)")
@@ -55,7 +55,8 @@ import Testing
 
     @Test func ratesItCannotPlayAreRefused() {
         #expect(throws: AudioCodecError.self) { try AudioTempo(sampleRate: 48_000, channelCount: 2, rate: 0) }
-        #expect(throws: AudioCodecError.self) { try AudioTempo(sampleRate: 48_000, channelCount: 2, rate: 8) }
+        #expect(throws: AudioCodecError.self) { try AudioTempo(sampleRate: 48_000, channelCount: 2, rate: 64) }
+        #expect(throws: AudioCodecError.self) { try AudioTempo(sampleRate: 48_000, channelCount: 2, rate: 0.01) }
         #expect(throws: AudioCodecError.self) { try AudioTempo(sampleRate: 48_000, channelCount: 0, rate: 1) }
     }
 
