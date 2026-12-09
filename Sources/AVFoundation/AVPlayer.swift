@@ -53,6 +53,8 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     private var session: PlaybackSession?
     /// The items to play after the current one, in a player with a queue.
     private var upcoming: [AVPlayerItem] = []
+    /// The first of them, opened ahead of its turn.
+    private var prerolled: PlaybackSession?
     /// Whether to play, while there's no item to.
     private var wantsPlay = false
     /// The rate it plays at, when it plays, and the rate `play` plays at.
@@ -96,6 +98,7 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     deinit {
+        prerolled?.cancel()
         session?.cancel()
     }
 
@@ -142,31 +145,59 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     /// Changes the current item and those after it, as one list, and plays
     /// the first where that's another than before: playing or not as
     /// `change` returns, or as it was, for nil.
-    internal func updateQueue(_ change: (inout [AVPlayerItem]) -> Bool?) {
+    ///
+    /// At an item's end, the next goes on as it was opened ahead; any
+    /// other change starts it afresh.
+    internal func updateQueue(atItemEnd: Bool = false, _ change: (inout [AVPlayerItem]) -> Bool?) {
+        var stale: PlaybackSession?
+        var promoted: Bool?
         let (old, new): (PlaybackSession?, PlaybackSession?) = locked {
             var queue = (session.map { [$0.item] } ?? []) + upcoming
             let plays = change(&queue)
             upcoming = Array(queue.dropFirst())
             let item = queue.first
-            guard session?.item !== item else { return (nil, nil) }
+            guard session?.item !== item else {
+                // Another item may be next now.
+                if let ahead = prerolled, ahead.item !== upcoming.first {
+                    stale = ahead
+                    prerolled = nil
+                }
+                return (nil, nil)
+            }
             let old = session
             let playing = plays ?? old?.isPlayRequested ?? wantsPlay
             wantsPlay = playing
+            if atItemEnd, let ahead = prerolled, ahead.item === item {
+                prerolled = nil
+                session = ahead
+                promoted = playing
+                for index in timeObservers.indices { timeObservers[index].last = nil }
+                return (old, ahead)
+            }
+            stale = prerolled
+            prerolled = nil
             session = item.map {
                 PlaybackSession(
                     item: $0, surface: surface, owner: self, wantsPlay: playing, rate: Double(playRate),
-                    volume: Double(playVolume), isMuted: playMuted, makeOutput: makeOutput
+                    volume: Double(playVolume), isMuted: playMuted,
+                    lane: OutputLane(make: makeOutput ?? PlaybackSession.sdlOutput)
                 )
             }
             for index in timeObservers.indices { timeObservers[index].last = nil }
             return (old, session)
         }
-        old?.cancel()
+        stale?.cancel()
+        if let promoted {
+            old?.retire()
+            new?.promote(playing: promoted)
+        } else {
+            old?.cancel()
+            new?.start()
+        }
         if old != nil, new == nil {
             // Nothing to show: a clear pixel.
             withUnsafeBytes(of: UInt32(0)) { surface.publish(pixels: $0, width: 1, height: 1) }
         }
-        new?.start()
         if old != nil || new != nil { notifyChange() }
     }
 
@@ -228,11 +259,12 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     private func setSound(_ change: () -> Void) {
-        let (session, volume, muted) = locked {
+        let (session, ahead, volume, muted) = locked {
             change()
-            return (self.session, playVolume, playMuted)
+            return (self.session, prerolled, playVolume, playMuted)
         }
         session?.setVolume(Double(volume), isMuted: muted)
+        ahead?.setVolume(Double(volume), isMuted: muted)
     }
 
     public var timeControlStatus: TimeControlStatus {
@@ -244,7 +276,10 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     /// What happens when the item ends: it pauses, whichever is set.
     public var actionAtItemEnd: ActionAtItemEnd {
         get { locked { endAction } }
-        set { locked { endAction = newValue } }
+        set {
+            locked { endAction = newValue }
+            if newValue != .advance { dropPrerolled() }
+        }
     }
 
     private var isPlayRequested: Bool {
@@ -252,11 +287,14 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     private func setPlaying(_ playing: Bool, atRate rate: Float? = nil) {
-        let (session, playRate): (PlaybackSession?, Float) = locked {
+        let (session, playRate, rateChanged): (PlaybackSession?, Float, Bool) = locked {
             wantsPlay = playing
+            let old = self.playRate
             if let rate { self.playRate = AVPlayer.playable(rate) }
-            return (self.session, self.playRate)
+            return (self.session, self.playRate, self.playRate != old)
         }
+        // What was queued is queued again at the new rate.
+        if rateChanged { dropPrerolled() }
         if rate != nil { session?.setRate(Double(playRate)) }
         session?.setPlaying(playing)
         notifyChange()
@@ -284,6 +322,7 @@ public class AVPlayer: NSObject, @unchecked Sendable {
             completionHandler(false)
             return
         }
+        dropPrerolled()
         session.seek(to: time, handler: completionHandler)
     }
 
@@ -308,6 +347,7 @@ public class AVPlayer: NSObject, @unchecked Sendable {
             completionHandler(false)
             return
         }
+        dropPrerolled()
         session.seek(to: time, toleranceBefore: toleranceBefore, handler: completionHandler)
     }
 
@@ -375,13 +415,53 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     internal func sessionEnded(_ session: PlaybackSession) -> Bool {
         guard hasQueue else { return false }
         var advanced = false
-        updateQueue { queue in
+        updateQueue(atItemEnd: true) { queue in
             guard endAction == .advance, queue.first === session.item else { return nil }
             queue.removeFirst()
             advanced = true
             return !queue.isEmpty
         }
         return advanced
+    }
+
+    /// The session's item is near its end, playing: the next in the queue
+    /// is opened, to stand by.
+    internal func sessionNearsEnd(_ session: PlaybackSession) {
+        let ahead: PlaybackSession? = locked {
+            guard hasQueue, endAction == .advance, self.session === session, prerolled == nil else { return nil }
+            guard let next = upcoming.first else { return nil }
+            let ahead = PlaybackSession(
+                item: next, surface: surface, owner: self, wantsPlay: false, rate: Double(playRate),
+                volume: Double(playVolume), isMuted: playMuted,
+                lane: OutputLane(after: session.lane), isStandby: true
+            )
+            prerolled = ahead
+            return ahead
+        }
+        ahead?.start()
+    }
+
+    /// The session's item has queued the last of its sound: the next
+    /// item's may follow it.
+    internal func sessionGaveItsSound(_ session: PlaybackSession) {
+        locked { self.session === session ? prerolled : nil }?.goLive()
+    }
+
+    /// The session's sound starts over: the item opened ahead is let go,
+    /// to be opened again.
+    internal func sessionReset(_ session: PlaybackSession) {
+        guard locked({ self.session === session }) else { return }
+        dropPrerolled()
+    }
+
+    /// Lets go of the item opened ahead, whose sound may be queued behind
+    /// sound that's about to be dropped, or isn't to play next after all.
+    private func dropPrerolled() {
+        let stale: PlaybackSession? = locked {
+            defer { prerolled = nil }
+            return prerolled
+        }
+        stale?.cancel()
     }
 
     /// Playback is at `time`, having started, stopped or been moved there
