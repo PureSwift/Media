@@ -6,8 +6,11 @@ import MediaPlayback
 /// `actionAtItemEnd` says otherwise. After the last there is no current
 /// item, and the player is paused.
 ///
-/// An item is opened when its turn comes, so there's a moment between one
-/// item's last picture and the next one's first, and in the sound.
+/// The next item is opened a little before its turn. Where its sound is
+/// the same PCM as the sound before it, with as many channels at the same
+/// rate, it's queued behind that on the same stream, and follows without
+/// a gap; where it isn't, it starts on a stream of its own. A seek, or
+/// another rate, near an item's end lets the next go, to be opened again.
 public class AVQueuePlayer: AVPlayer, @unchecked Sendable {
 
     /// Creates a player with nothing in its queue.
