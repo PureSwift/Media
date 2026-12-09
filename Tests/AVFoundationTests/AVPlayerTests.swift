@@ -386,14 +386,125 @@ import VideoCodec
     @Test func anItemThatCannotBeOpenedFails() async throws {
         let item = AVPlayerItem(url: URL(fileURLWithPath: "/nonexistent/movie.mkv"))
         let statuses = item.statusUpdates
-        let player = AVPlayer(playerItem: item)
+        // Asked to play before it has the item, so before it fails.
+        let player = AVPlayer()
         player.play()
+        player.replaceCurrentItem(with: item)
         #expect(await eventually { item.status == .failed })
         #expect(item.error != nil)
-        #expect(await eventually { player.timeControlStatus == .paused })
+        // As Apple's: no longer asked to play, and waiting all the same,
+        // until it's paused.
+        #expect(await eventually { player.rate == 0 })
+        #expect(player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
         #expect(await !player.seek(to: .zero))
         #expect(!player.surface.hasNewFrame)
         #expect(await values(of: statuses, upTo: 2) == [.unknown, .failed])
+        player.pause()
+        #expect(player.timeControlStatus == .paused)
+
+        // Asked to play once it has failed, it says it is, and waits.
+        player.play()
+        #expect(player.rate == 1)
+        #expect(player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(player.rate == 1)
+        // And plays what's put in its place.
+        let movie = try Movie()
+        let good = AVPlayerItem(url: movie.url)
+        player.replaceCurrentItem(with: good)
+        #expect(await eventually { player.timeControlStatus == .playing })
+        #expect(await eventually { player.rate == 0 && good.currentTime().seconds > 0.9 })
+
+        // One that fails while asked to play leaves what replaces it
+        // paused.
+        let other = AVPlayer()
+        other.play()
+        other.replaceCurrentItem(with: AVPlayerItem(url: URL(fileURLWithPath: "/nonexistent/movie.mkv")))
+        #expect(await eventually { other.currentItem?.status == .failed && other.rate == 0 })
+        let next = AVPlayerItem(url: movie.url)
+        other.replaceCurrentItem(with: next)
+        #expect(other.timeControlStatus == .paused)
+        #expect(await eventually { next.status == .readyToPlay })
+        #expect(other.rate == 0)
+    }
+
+    @Test func playAtAnItemsEndPlaysNothing() async throws {
+        let movie = try Movie()
+        let player = AVPlayer(url: movie.url)
+        let item = try #require(player.currentItem)
+        let ended = Shared(0)
+        let observer = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: nil
+        ) { _ in ended.update { $0 += 1 } }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let rateChanges = Shared(0)
+        let rateObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil
+        ) { _ in rateChanges.update { $0 += 1 } }
+        defer { NotificationCenter.default.removeObserver(rateObserver) }
+
+        player.playImmediately(atRate: 4)
+        #expect(await eventually { ended.value == 1 && player.rate == 0 })
+        #expect(rateChanges.value == 2)
+
+        // As Apple's: its rate is set, and back at once, where it was.
+        player.play()
+        #expect(await eventually { rateChanges.value == 4 })
+        #expect(player.rate == 0)
+        #expect(player.timeControlStatus == .paused)
+        #expect(abs(player.currentTime().seconds - 1) < 0.1)
+        #expect(ended.value == 1)
+
+        // Moved back, it plays.
+        #expect(await player.seek(to: .zero))
+        #expect(player.rate == 0)
+        player.playImmediately(atRate: 4)
+        #expect(await eventually { ended.value == 2 && player.rate == 0 })
+
+        // A seek and a play together, too.
+        player.seek(to: CMTime(value: 1, timescale: 2)) { _ in }
+        player.playImmediately(atRate: 4)
+        #expect(await eventually { ended.value == 3 && player.rate == 0 })
+    }
+
+    @Test func toldToDoNothingAtItsEndItsTimeRunsOn() async throws {
+        let movie = try Movie()
+        let player = AVPlayer(url: movie.url)
+        let item = try #require(player.currentItem)
+        let ended = Shared(0)
+        let observer = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: nil
+        ) { _ in ended.update { $0 += 1 } }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // As Apple's: still playing past its end, at its rate.
+        player.actionAtItemEnd = .none
+        player.playImmediately(atRate: 2)
+        #expect(await eventually { player.currentTime().seconds > 1.4 })
+        #expect(ended.value == 1)
+        #expect(player.rate == 2)
+        #expect(player.timeControlStatus == .playing)
+        #expect(player.currentItem === item)
+        #expect(near(shown(player)?.gray, Movie.gray(ofFrame: 29)))
+
+        // Paused, it stops where it is, and goes on from there.
+        player.pause()
+        #expect(player.rate == 0)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let stopped = player.currentTime().seconds
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(player.currentTime().seconds == stopped)
+        #expect(stopped > 1.4)
+        player.play()
+        #expect(await eventually { player.currentTime().seconds > stopped + 0.2 })
+        #expect(ended.value == 1)
+
+        // Moved back into the item, it plays to its end again, and on.
+        #expect(await player.seek(to: CMTime(value: 1, timescale: 2)))
+        #expect(player.rate == 1)
+        #expect(await eventually { ended.value == 2 })
+        #expect(await eventually { player.currentTime().seconds > 1.1 })
+        player.pause()
     }
 
     @Test func anItemIsReplaced() async throws {
