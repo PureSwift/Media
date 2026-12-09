@@ -4,7 +4,8 @@ import CacaoRender
 import Foundation
 
 /// A view that shows a player's pictures, fitted to it over black, with
-/// controls to play, pause and move through the item.
+/// controls to play, pause and move through the item, and to mute it or
+/// make it quieter.
 public struct VideoPlayer<VideoOverlay: View>: View {
 
     private let player: AVPlayer?
@@ -82,6 +83,31 @@ internal final class PlayerModel: ObservableObject, @unchecked Sendable {
         return size.width / size.height
     }
 
+    var isMuted: Bool { player.isMuted }
+
+    /// How loud it plays, from 0 to 1, whether muted or not.
+    var volume: Double { Double(player.volume) }
+
+    /// The speaker to show: crossed out when nothing's heard, and with
+    /// fewer waves when quiet.
+    var speaker: String {
+        if isMuted || volume <= 0 { return "speaker.slash.fill" }
+        return volume < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill"
+    }
+
+    func toggleMuted() {
+        // At no volume there's nothing to hear unmuted: all of it, then.
+        if player.isMuted, player.volume <= 0 { player.volume = 1 }
+        player.isMuted.toggle()
+    }
+
+    /// Sets how loud it plays, heard at once: a volume set is a wish to
+    /// hear it, unless it's none.
+    func setVolume(_ volume: Double) {
+        player.volume = Float(volume)
+        player.isMuted = volume <= 0
+    }
+
     func togglePlaying() {
         isPlaying ? player.pause() : player.play()
     }
@@ -147,6 +173,20 @@ internal struct PlayerContent<VideoOverlay: View>: View {
             } else {
                 Spacer()
             }
+            Button {
+                model.toggleMuted()
+            } label: {
+                Image(systemName: model.speaker)
+            }
+            .buttonStyle(.plain)
+            Slider(
+                value: Binding(
+                    get: { model.isMuted ? 0 : model.volume },
+                    set: { model.setVolume($0) }
+                ),
+                in: 0...1
+            )
+            .frame(width: 64)
         }
         .font(.caption)
         .foregroundStyle(.white)
