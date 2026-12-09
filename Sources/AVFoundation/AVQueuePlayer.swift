@@ -4,8 +4,10 @@ import MediaPlayback
 /// Plays a queue of items, one after another: the first is the current
 /// item, and when it ends the player goes on to the next, playing, unless
 /// `actionAtItemEnd` says otherwise. After the last there is no current
-/// item, and the player is paused. An item that can't be played is passed
-/// over the same way, left with its `status` failed and its `error`.
+/// item, and the player still waits to play: its `rate` is as it was, and
+/// an item put into the queue plays at once, until it's paused. An item
+/// that can't be played is passed over the same way, left with its
+/// `status` failed and its `error`. Apple's does both.
 ///
 /// The next item is opened a little before its turn. Where its sound is
 /// the same PCM as the sound before it, with as many channels at the same
