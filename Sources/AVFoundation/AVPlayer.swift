@@ -412,7 +412,8 @@ public class AVPlayer: NSObject, @unchecked Sendable {
 
     /// The session's item played to its end. Returns whether the player
     /// went on from it: to the next in its queue, playing, or to nothing
-    /// after the last, paused. The session is done with when it did.
+    /// after the last, still asked to play, as Apple's is. The session is
+    /// done with when it did.
     internal func sessionEnded(_ session: PlaybackSession) -> Bool {
         guard hasQueue else { return false }
         var advanced = false
@@ -422,7 +423,7 @@ public class AVPlayer: NSObject, @unchecked Sendable {
             // Past any that couldn't be opened ahead.
             while let next = queue.first, next.status == .failed { queue.removeFirst() }
             advanced = true
-            return !queue.isEmpty
+            return true
         }
         return advanced
     }
@@ -437,7 +438,7 @@ public class AVPlayer: NSObject, @unchecked Sendable {
             guard endAction == .advance, queue.first === session.item else { return nil }
             queue.removeFirst()
             advanced = true
-            return wantsPlay && !queue.isEmpty
+            return wantsPlay
         }
         return advanced
     }
