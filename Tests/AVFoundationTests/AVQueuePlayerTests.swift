@@ -45,15 +45,15 @@ import Testing
             #expect(player.rate == 4)
             #expect(await eventually { items[1].presentationSize.width == 32 })
 
-            // After the last there's nothing, and it's paused.
+            // After the last there's nothing, and it waits to play more.
             #expect(await eventually { player.currentItem == nil })
             #expect(player.items().isEmpty)
-            #expect(player.rate == 0)
-            #expect(player.timeControlStatus == .paused)
+            #expect(player.rate == 4)
+            #expect(player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
             #expect(await eventually { ended.value == items })
         }
         // It played from the first to the last without pausing between.
-        #expect(await values(of: rates) == [0, 4, 0])
+        #expect(await values(of: rates) == [0, 4])
         #expect(await values(of: current) == [items[0], items[1], nil])
     }
 
@@ -78,7 +78,7 @@ import Testing
         player.playImmediately(atRate: 2)
         #expect(await eventually { player.currentItem == nil })
         #expect(await eventually { ended.value == items })
-        #expect(player.rate == 0)
+        #expect(player.rate == 2)
         // One stream for the three, never without sound to play, and all
         // of their sound through it: three seconds, in half the time.
         #expect(output.opens == 1)
@@ -147,7 +147,7 @@ import Testing
         #expect(player.rate == 4)
         #expect(await eventually { player.currentItem == nil })
         #expect(items[4].status == .failed)
-        #expect(player.rate == 0)
+        #expect(player.rate == 4)
         #expect(player.items().isEmpty)
         // Only those that played are said to have played to their end.
         #expect(await eventually { ended.value == [items[1], items[3]] })
@@ -160,6 +160,40 @@ import Testing
         stuck.insert(AVPlayerItem(url: movie.url), after: nil)
         #expect(await eventually { bad.status == .failed })
         #expect(stuck.currentItem === bad)
+    }
+
+    @Test func whatIsPutInAfterTheLastPlaysAtOnce() async throws {
+        let movie = try Movie()
+        let items = (0..<3).map { _ in AVPlayerItem(url: movie.url) }
+        let player = AVQueuePlayer(items: [items[0]])
+        let rateChanges = Shared(0)
+        let observer = NotificationCenter.default.addObserver(
+            forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil
+        ) { _ in rateChanges.update { $0 += 1 } }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        player.playImmediately(atRate: 4)
+        #expect(await eventually { player.currentItem == nil })
+        #expect(player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+        #expect(rateChanges.value == 1)
+
+        // Still asked to play: the next in plays, with nothing more said.
+        player.insert(items[1], after: nil)
+        #expect(player.currentItem === items[1])
+        #expect(await eventually { items[1].currentTime().seconds > 0.5 })
+        #expect(player.rate == 4)
+        #expect(await eventually { player.currentItem == nil })
+        #expect(rateChanges.value == 1)
+
+        // Until it's paused: then what's put in waits.
+        player.pause()
+        #expect(player.rate == 0)
+        #expect(player.timeControlStatus == .paused)
+        #expect(rateChanges.value == 2)
+        player.insert(items[2], after: nil)
+        #expect(await eventually { items[2].status == .readyToPlay })
+        #expect(player.rate == 0)
+        #expect(items[2].currentTime() == .zero)
     }
 
     @Test func itsQueueIsChanged() async throws {
@@ -264,7 +298,7 @@ import Testing
         #expect(looper.status == .cancelled)
         let count = looper.loopCount
         #expect(await eventually { player.currentItem == nil })
-        #expect(player.rate == 0)
+        #expect(player.rate == 4)
         #expect(looper.loopCount <= count + 1)
     }
 
