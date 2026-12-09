@@ -35,8 +35,9 @@ static inline void cffmpeg_tempo_free(CFFmpegTempo *tempo) {
     av_free(tempo);
 }
 
-/// A graph that makes PCM last `1 / rate` as long. One atempo takes rates
-/// from a half up; slower rates go through several. NULL, with the error in
+/// A graph that makes PCM last `1 / rate` as long. One atempo is given a
+/// rate from a half to twice, which it blends; rates beyond go through
+/// several. NULL, with the error in
 /// `error`, where it can't be made.
 static inline CFFmpegTempo *cffmpeg_tempo_create(int sampleRate, int channels, double rate, int *error) {
     CFFmpegTempo *tempo = av_mallocz(sizeof(CFFmpegTempo));
@@ -63,7 +64,7 @@ static inline CFFmpegTempo *cffmpeg_tempo_create(int sampleRate, int channels, d
     AVFilterContext *last = tempo->source;
     double left = rate;
     for (int index = 0; index < 8; index++) {
-        double step = left < 0.5 ? 0.5 : left;
+        double step = left < 0.5 ? 0.5 : (left > 2.0 ? 2.0 : left);
         AVFilterContext *filter = NULL;
         snprintf(arguments, sizeof(arguments), "tempo=%.6f", step);
         result = avfilter_graph_create_filter(&filter, avfilter_get_by_name("atempo"), NULL, arguments, NULL, tempo->graph);
@@ -72,7 +73,7 @@ static inline CFFmpegTempo *cffmpeg_tempo_create(int sampleRate, int channels, d
         if (result < 0) goto failed;
         last = filter;
         left /= step;
-        if (left > 0.999999) break;
+        if (left > 0.999999 && left < 1.000001) break;
     }
 
     result = avfilter_graph_create_filter(&tempo->sink, avfilter_get_by_name("abuffersink"), "out", NULL, NULL, tempo->graph);
