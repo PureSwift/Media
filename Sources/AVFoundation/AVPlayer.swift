@@ -13,7 +13,8 @@ import MediaPlayback
 /// updates what the player is doing as it changes.
 ///
 /// An item plays at a thirty-second of its own rate to thirty-two times
-/// it, its sound at the same pitch; not backward, as Apple's does. As with Apple's, `play` at an item's end plays
+/// it, its sound at the same pitch, and backward at those rates, without
+/// sound. As with Apple's, `play` at an item's end plays
 /// nothing, and the player is paused again at once: seek back first.
 public class AVPlayer: NSObject, @unchecked Sendable {
 
@@ -212,7 +213,7 @@ public class AVPlayer: NSObject, @unchecked Sendable {
 
     // MARK: Playing
 
-    /// Plays at `defaultRate`; not at all, when that's zero or below.
+    /// Plays at `defaultRate`; not at all, when that's zero.
     public func play() {
         rate = defaultRate
     }
@@ -227,13 +228,13 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     /// The rate it plays at while playing, or asked to, where 1 is the
-    /// item's own, and 0 while paused. Setting a rate above zero plays at
-    /// it, and zero pauses. As Apple's, it says the rate it was given; one
-    /// outside `AVPlayer.rates` is played at the nearest within. Unlike
-    /// Apple's, there's no playing backward: a rate below zero pauses.
+    /// item's own, and 0 while paused. Setting a rate plays at it,
+    /// backward below zero and without sound then, and zero pauses. As
+    /// Apple's, it says the rate it was given; one whose size is outside
+    /// `AVPlayer.rates` is played at the nearest within.
     public var rate: Float {
         get { locked { (session?.isPlayRequested ?? wantsPlay) ? playRate : 0 } }
-        set { newValue > 0 ? setPlaying(true, atRate: newValue) : setPlaying(false) }
+        set { newValue != 0 && !newValue.isNaN ? setPlaying(true, atRate: newValue) : setPlaying(false) }
     }
 
     /// The rate `play` plays at: 1, the item's own, unless set.
@@ -249,7 +250,8 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     /// The rate the item is played at, for the rate asked for. Called
     /// with the lock.
     private var heardRate: Double {
-        Double(min(max(playRate, AVPlayer.rates.lowerBound), AVPlayer.rates.upperBound))
+        let size = Double(min(max(abs(playRate), AVPlayer.rates.lowerBound), AVPlayer.rates.upperBound))
+        return playRate < 0 ? -size : size
     }
 
     /// How loud the item is played, for the volume asked for: no louder
@@ -441,11 +443,12 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     /// The session's item played to its end. Returns what the player does:
     /// goes on from it, to the next in its queue, playing, or to nothing
     /// after the last, still asked to play, as Apple's is, and the
-    /// session is done with; or pauses; or stays on it, playing.
-    internal func sessionEnded(_ session: PlaybackSession) -> PlaybackSession.AtEnd {
+    /// session is done with; or pauses; or stays on it, playing. Played
+    /// backward to its start, it only pauses or stays.
+    internal func sessionEnded(_ session: PlaybackSession, backward: Bool) -> PlaybackSession.AtEnd {
         let action = actionAtItemEnd
         guard action != .none else { return .stays }
-        guard hasQueue, action == .advance else { return .pauses }
+        guard hasQueue, action == .advance, !backward else { return .pauses }
         var advanced = false
         updateQueue(atItemEnd: true) { queue in
             guard endAction == .advance, queue.first === session.item else { return nil }
