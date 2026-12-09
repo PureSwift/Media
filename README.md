@@ -203,7 +203,8 @@ struct Movie: View {
 `AVPlayer` opens and decodes its item on a thread of its own, and publishes
 each picture to one of Cacao's external surfaces, converted to BGRA; its
 sound goes to SDL's default playback device. `VideoPlayer` fits the pictures
-to the view, with a play and pause button, the time and a scrubber.
+to the view, with a play and pause button, the time, a scrubber, a mute
+button and a volume slider.
 
 It decodes on the GPU, with VA-API, where there's one that decodes the video,
 and in software where there isn't; `MEDIA_HARDWARE_DECODING=0` in the
