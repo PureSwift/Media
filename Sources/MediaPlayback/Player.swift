@@ -7,7 +7,7 @@ import VideoCodec
 /// keeps them in step, following the sound when there's an output for it,
 /// and the host's clock when not.
 ///
-/// It plays at any rate from a quarter to four times its own (`setRate`),
+/// It plays at any rate from a thirty-second to thirty-two times its own (`setRate`),
 /// with the sound made faster or slower at the same pitch.
 ///
 /// A player does its work when it's asked: call `update` for each frame
@@ -106,7 +106,8 @@ public final class Player {
     /// Sound read while a seek's landing isn't known yet, still coded.
     private var heldSound: [SampleBuffer] = []
 
-    /// The rates it plays at: a quarter of the media's own, to four times.
+    /// The rates it plays at: a thirty-second of the media's own, to
+    /// thirty-two times.
     public static let rates: ClosedRange<Double> = AudioTempo.rates
 
     /// How fast it plays: 1 is the media's own rate.
