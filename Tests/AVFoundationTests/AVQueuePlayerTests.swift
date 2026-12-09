@@ -120,6 +120,48 @@ import Testing
         #expect(output.seconds > 2.6 && output.seconds < 3.2)
     }
 
+    @Test func itPassesOverItemsThatCannotBePlayed() async throws {
+        let movie = try Movie()
+        let missing = URL(fileURLWithPath: "/nonexistent/movie.mkv")
+        let items = [
+            AVPlayerItem(url: missing), AVPlayerItem(url: movie.url), AVPlayerItem(url: missing),
+            AVPlayerItem(url: movie.url), AVPlayerItem(url: missing),
+        ]
+        let ended = Shared<[AVPlayerItem]>([])
+        let observers = items.map { ends(of: $0, in: ended) }
+        defer { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+        // Paused, it goes on to the first it can play, and stays paused.
+        let player = AVQueuePlayer(items: items)
+        #expect(await eventually { player.currentItem === items[1] })
+        #expect(items[0].status == .failed)
+        #expect(items[0].error != nil)
+        #expect(player.rate == 0)
+        #expect(await eventually { items[1].status == .readyToPlay })
+
+        // Playing, past the one between, whether opened ahead or in its
+        // turn, and past the last to nothing.
+        player.playImmediately(atRate: 4)
+        #expect(await eventually { player.currentItem === items[3] })
+        #expect(items[2].status == .failed)
+        #expect(player.rate == 4)
+        #expect(await eventually { player.currentItem == nil })
+        #expect(items[4].status == .failed)
+        #expect(player.rate == 0)
+        #expect(player.items().isEmpty)
+        // Only those that played are said to have played to their end.
+        #expect(await eventually { ended.value == [items[1], items[3]] })
+
+        // Told to pause at an item's end, it stays on one that failed.
+        let stuck = AVQueuePlayer()
+        stuck.actionAtItemEnd = .pause
+        let bad = AVPlayerItem(url: missing)
+        stuck.insert(bad, after: nil)
+        stuck.insert(AVPlayerItem(url: movie.url), after: nil)
+        #expect(await eventually { bad.status == .failed })
+        #expect(stuck.currentItem === bad)
+    }
+
     @Test func itsQueueIsChanged() async throws {
         let movie = try Movie()
         let items = (0..<4).map { _ in AVPlayerItem(url: movie.url) }
