@@ -181,14 +181,57 @@ import Testing
         let item = try #require(player.currentItem)
         #expect(await eventually { item.status == .readyToPlay })
         #expect(await player.seek(to: time(0.8), toleranceBefore: .zero, toleranceAfter: .zero))
+        let ended = Shared(0)
+        let observer = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: nil
+        ) { _ in ended.update { $0 += 1 } }
+        defer { NotificationCenter.default.removeObserver(observer) }
         player.rate = -1
-        await knownDifference("There's no playing backward: a rate below zero pauses") {
-            #expect(player.rate == -1)
-            #expect(await eventually(within: 2) { player.currentTime().seconds < 0.5 })
-            // To its start, where it's paused.
-            #expect(await eventually(within: 2) { player.rate == 0 })
-            #expect(abs(player.currentTime().seconds) < 0.05)
-        }
+        #expect(player.rate == -1)
+        #expect(await eventually(within: 2) { player.currentTime().seconds < 0.5 })
+        #expect(player.timeControlStatus == .playing)
+        // To its start, where it's paused, and said to have played to
+        // its end.
+        #expect(await eventually(within: 2) { player.rate == 0 })
+        #expect(abs(player.currentTime().seconds) < 0.05)
+        #expect(await eventually { ended.value == 1 })
+
+        // There's no further to play that way, and forward there is.
+        player.rate = -4
+        #expect(await eventually { player.rate == 0 })
+        #expect(abs(player.currentTime().seconds) < 0.05)
+        player.play()
+        #expect(await eventually(within: 2) { player.currentTime().seconds > 0.3 })
+        #expect(player.rate == 1)
+
+        // From its end, it plays backward, and turns around on the way.
+        #expect(await eventually(within: 3) { player.rate == 0 })
+        #expect(abs(player.currentTime().seconds - 1) < 0.05)
+        player.defaultRate = -2
+        player.play()
+        #expect(player.rate == -2)
+        #expect(await eventually(within: 2) { player.currentTime().seconds < 0.7 })
+        player.rate = 1
+        let turned = player.currentTime().seconds
+        #expect(await eventually(within: 2) { player.currentTime().seconds > turned + 0.1 })
+        player.pause()
+    }
+
+    @Test func toldToDoNothingAtItsStartItsTimeRunsOnBackward() async throws {
+        let movie = try ConformanceMovie()
+        let player = AVPlayer(url: movie.url)
+        player.actionAtItemEnd = .none
+        let item = try #require(player.currentItem)
+        #expect(await eventually { item.status == .readyToPlay })
+        #expect(await player.seek(to: time(0.3), toleranceBefore: .zero, toleranceAfter: .zero))
+        player.rate = -1
+        #expect(await eventually(within: 3) { player.currentTime().seconds < -0.2 })
+        #expect(player.rate == -1)
+        #expect(player.timeControlStatus == .playing)
+        // Turned around, it plays from its start.
+        player.rate = 1
+        #expect(await eventually(within: 3) { player.currentTime().seconds > 0.2 })
+        #expect(player.currentTime().seconds < 0.9)
         player.pause()
     }
 
