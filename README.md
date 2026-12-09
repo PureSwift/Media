@@ -109,8 +109,8 @@ any size and layout, and cuts it into the codec's frames; its `format` holds
 the magic cookie a file's track needs.
 
 `AudioTempo` makes interleaved float PCM last longer or shorter without
-changing its pitch, with libavfilter's atempo, from a quarter of its rate to
-four times:
+changing its pitch, with libavfilter's atempo, from a thirty-second of its
+rate to thirty-two times:
 
 ```swift
 let tempo = try AudioTempo(sampleRate: 48000, channelCount: 2, rate: 1.5)
@@ -161,7 +161,8 @@ keyframe before it. `seek(to:toleranceBefore:)` starts at that keyframe
 instead, where it's within the tolerance, and `currentTime` is then where it
 landed.
 
-`setRate` plays from a quarter of the media's own rate to four times it,
+`setRate` plays from a thirty-second of the media's own rate to thirty-two
+times it,
 while playing or paused. The sound keeps its pitch, and what was queued at
 the old rate is queued again at the new one, so the change is heard at once:
 
@@ -248,9 +249,12 @@ exact. As with Apple's, `play` at an item's end plays nothing, and with
 view's play button starts an item that has ended from its beginning. A seek given a `toleranceBefore`
 lands on the keyframe at or before its time when that's within the
 tolerance, which is sooner done, as scrubbing wants; none lands after its
-time. An item plays at a quarter of its
-own rate to four times it (`rate`, `defaultRate`, `playImmediately(atRate:)`),
-its sound at the same pitch; there's no playing backward. `volume` and
+time. An item plays at a thirty-second of its
+own rate to thirty-two times it (`rate`, `defaultRate`, `playImmediately(atRate:)`),
+its sound at the same pitch. As Apple's, `rate` and `volume` say what they
+were given, and one outside what can be played is played as the nearest
+within; unlike Apple's, there's no playing backward, and a rate below zero
+pauses. `volume` and
 `isMuted` are kept from one item to the next.
 
 The `AVFoundationConformanceTests` run the same tests of a player, a queue
