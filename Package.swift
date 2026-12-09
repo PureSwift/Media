@@ -93,6 +93,12 @@ let package = Package(
         .testTarget(name: "MediaFilesTests", dependencies: ["MediaFiles", "VideoCodec"]),
         .testTarget(name: "MediaSDLTests", dependencies: ["MediaSDL", "MediaPlayback", "MediaFiles"]),
         .testTarget(name: "MediaPlaybackTests", dependencies: ["MediaPlayback", "MediaFiles", "VideoCodec", "AudioCodec", "PixelBuffers"]),
+        // What a player does, by Apple's AVFoundation on its platforms and
+        // by this package's on Linux.
+        .testTarget(
+            name: "AVFoundationConformanceTests",
+            dependencies: ["MediaCore", "PixelBuffers", "VideoCodec", "MediaFiles"] + conformanceDependencies
+        ),
     ] + appleTargets
 )
 
@@ -115,6 +121,7 @@ var appleProducts: [Product] {
         .library(name: "AVKit", targets: ["AVKit"]),
     ]
 }
+var conformanceDependencies: [Target.Dependency] { ["CoreMedia", "AVFoundation"] }
 var appleTargets: [Target] {
     [
         // `CMTime` and `CMTimeRange`.
@@ -155,4 +162,5 @@ var appleTargets: [Target] {
 var appleDependencies: [Package.Dependency] { [] }
 var appleProducts: [Product] { [] }
 var appleTargets: [Target] { [] }
+var conformanceDependencies: [Target.Dependency] { [] }
 #endif
