@@ -243,7 +243,9 @@ player.play()
 ```
 
 `AVPlayer.rateDidChangeNotification` is posted as Apple's is. `seek(to:)` is
-exact, and `play` at an item's end starts it again. A seek given a `toleranceBefore`
+exact. As with Apple's, `play` at an item's end plays nothing, and with
+`actionAtItemEnd` set to `.none` the item's time runs on past its end; the
+view's play button starts an item that has ended from its beginning. A seek given a `toleranceBefore`
 lands on the keyframe at or before its time when that's within the
 tolerance, which is sooner done, as scrubbing wants; none lands after its
 time. An item plays at a quarter of its
