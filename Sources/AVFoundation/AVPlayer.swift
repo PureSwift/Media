@@ -265,6 +265,7 @@ public class AVPlayer: NSObject, @unchecked Sendable {
         }
         session?.setVolume(Double(volume), isMuted: muted)
         ahead?.setVolume(Double(volume), isMuted: muted)
+        notifyChange()
     }
 
     public var timeControlStatus: TimeControlStatus {
@@ -490,8 +491,8 @@ public class AVPlayer: NSObject, @unchecked Sendable {
 
     // MARK: Changes
 
-    /// Calls `handler`, on any thread, when the item, its status, or
-    /// whether the player is playing changes, until the object returned
+    /// Calls `handler`, on any thread, when the item, its status, how loud
+    /// it is, or whether the player is playing changes, until the object returned
     /// goes away: what a view shows the player with, in place of key-value
     /// observing.
     package func observeChanges(_ handler: @escaping @Sendable () -> Void) -> AnyObject {
