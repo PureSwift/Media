@@ -242,10 +242,17 @@ internal final class PlaybackSession: @unchecked Sendable {
             let widen = horizontal > 0 && vertical > 0 ? CGFloat(horizontal) / CGFloat(vertical) : 1
             size = CGSize(width: (CGFloat(format.width) * widen).rounded(), height: CGFloat(format.height))
         }
+        if let start = item.takeStart() {
+            // Sought to before it was opened: no further than its end.
+            let end = player.duration
+            player.seek(to: end.isNumeric ? min(start.time, end) : start.time, toleranceBefore: start.toleranceBefore)
+        }
+        let time = player.currentTime
         item.update { state in
             state.status = .readyToPlay
             state.duration = player.duration.isNumeric ? player.duration : .indefinite
             state.presentationSize = size
+            state.currentTime = time
         }
         owner?.sessionChanged(self)
 
