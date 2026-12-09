@@ -30,6 +30,10 @@ public final class MediaReader {
 
         /// Whether the file marks it as the one to play by default.
         public var isDefault: Bool
+
+        /// How many pictures a second it has, on average, or packets of
+        /// sound; zero when the file doesn't say.
+        public var frameRate: Double = 0
     }
 
     /// Where the file is.
@@ -75,6 +79,16 @@ public final class MediaReader {
                 }
             }
             let timeBase = stream.pointee.time_base
+            var frameRate = 0.0
+            switch format {
+            case .video:
+                let rate = stream.pointee.avg_frame_rate
+                if rate.num > 0, rate.den > 0 { frameRate = Double(rate.num) / Double(rate.den) }
+            case .audio(let audio):
+                if audio.framesPerPacket > 0 { frameRate = audio.sampleRate / Double(audio.framesPerPacket) }
+            case .other:
+                break
+            }
             let language = av_dict_get(stream.pointee.metadata, "language", nil, 0).flatMap { $0.pointee.value }.map { String(cString: $0) }
             tracks.append(Track(
                 id: index,
@@ -82,7 +96,8 @@ public final class MediaReader {
                 timescale: timeBase.den,
                 duration: stream.pointee.duration > 0 ? MediaTime(timestamp: stream.pointee.duration, timeBase: timeBase) : .invalid,
                 language: language == "und" ? nil : language,
-                isDefault: stream.pointee.disposition & AV_DISPOSITION_DEFAULT != 0
+                isDefault: stream.pointee.disposition & AV_DISPOSITION_DEFAULT != 0,
+                frameRate: frameRate
             ))
         }
         self.url = url
