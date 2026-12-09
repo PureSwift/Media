@@ -230,6 +230,23 @@ for await status in item.statusUpdates where status == .readyToPlay {
 }
 ```
 
+An asset says what's in it before it's played, with `load`: how long it
+lasts, whether it can be played, and its tracks, each with its kind, the
+size of its pictures, how many a second, and when it plays:
+
+```swift
+let asset = AVURLAsset(url: url)
+let (duration, tracks) = try await asset.load(.duration, .tracks)
+for track in try await asset.loadTracks(withMediaType: .video) {
+    print(try await track.load(.naturalSize), try await track.load(.nominalFrameRate))
+}
+```
+
+An item says what it can do once it's ready: `canPlayReverse` and the
+rest, and `seekableTimeRanges` and `loadedTimeRanges`, which are all of it
+for a file. It's sought with `seek(to:)` like its player; sought before a
+player plays it, it starts there.
+
 `AVQueuePlayer` plays items one after another, and `AVPlayerLooper` one over
 and over in it; an item that can't be played is passed over, its `status`
 failed, and after the last the player still waits to play, so that one put
