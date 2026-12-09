@@ -135,7 +135,7 @@ public class AVPlayer: NSObject, @unchecked Sendable {
 
     /// Takes the item for this player: one plays in one player only.
     internal func claim(_ item: AVPlayerItem) {
-        precondition(item.claim(by: ObjectIdentifier(self)), "An AVPlayerItem cannot be associated with more than one instance of AVPlayer")
+        precondition(item.claim(by: self), "An AVPlayerItem cannot be associated with more than one instance of AVPlayer")
     }
 
     /// The current item, and those to play after it.
