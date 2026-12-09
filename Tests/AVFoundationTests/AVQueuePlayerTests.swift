@@ -36,7 +36,7 @@ import Testing
             rates = player.rateUpdates
             current = player.currentItemUpdates
             #expect(await eventually { items[0].status == .readyToPlay })
-            // The next isn't opened until its turn.
+            // The next isn't opened until its turn is near.
             #expect(items[1].status == .unknown)
 
             player.playImmediately(atRate: 4)
@@ -50,11 +50,74 @@ import Testing
             #expect(player.items().isEmpty)
             #expect(player.rate == 0)
             #expect(player.timeControlStatus == .paused)
-            #expect(ended.value == items)
+            #expect(await eventually { ended.value == items })
         }
         // It played from the first to the last without pausing between.
         #expect(await values(of: rates) == [0, 4, 0])
         #expect(await values(of: current) == [items[0], items[1], nil])
+    }
+
+    /// A queue player of items for `movies`, whose sound goes to `output`.
+    private func player(of movies: [Movie], into output: HeardOutput) -> (AVQueuePlayer, [AVPlayerItem]) {
+        let items = movies.map { AVPlayerItem(url: $0.url) }
+        let player = AVQueuePlayer(playerItem: nil, audioOutput: { output })
+        for item in items { player.insert(item, after: nil) }
+        return (player, items)
+    }
+
+    @Test func oneItemsSoundFollowsAnothersWithoutAGap() async throws {
+        let movie = try Movie(sound: true)
+        let output = HeardOutput()
+        let (player, items) = player(of: [movie, movie, movie], into: output)
+        let ended = Shared<[AVPlayerItem]>([])
+        let observers = items.map { ends(of: $0, in: ended) }
+        defer { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+        // Twice as fast, so through the tempo too.
+        player.volume = 0.5
+        player.playImmediately(atRate: 2)
+        #expect(await eventually { player.currentItem == nil })
+        #expect(await eventually { ended.value == items })
+        #expect(player.rate == 0)
+        // One stream for the three, never without sound to play, and all
+        // of their sound through it: three seconds, in half the time.
+        #expect(output.opens == 1)
+        #expect(output.gaps == 0)
+        #expect(output.seconds > 1.35 && output.seconds < 1.75)
+        #expect(output.peak > 0.2)
+        #expect(output.gain == 0.5)
+    }
+
+    @Test func soundOfAnotherKindStartsOnAStreamOfItsOwn() async throws {
+        // Stereo, then mono, then none, then stereo.
+        let movies = [try Movie(sound: true), try Movie(sound: true, mono: true), try Movie(), try Movie(sound: true)]
+        let output = HeardOutput()
+        let (player, items) = player(of: movies, into: output)
+        player.playImmediately(atRate: 2)
+        #expect(await eventually { player.currentItem === items[1] })
+        #expect(output.opens == 2)
+        #expect(await eventually { player.currentItem === items[3] })
+        #expect(await eventually { player.currentItem == nil })
+        #expect(output.opens == 3)
+        #expect(output.seconds > 1.35 && output.seconds < 1.75)
+    }
+
+    @Test func aSeekNearTheEndLetsTheNextItemGo() async throws {
+        let movie = try Movie(sound: true)
+        let output = HeardOutput()
+        let (player, items) = player(of: [movie, movie], into: output)
+        player.play()
+        // In the last of its sound, the next item's is queued behind it.
+        #expect(await eventually { items[0].currentTime().seconds > 0.8 })
+        #expect(items[1].status == .readyToPlay)
+        // Back to the start: the first plays again, whole, and then the
+        // next, whole, once.
+        #expect(await player.seek(to: .zero))
+        #expect(player.currentItem === items[0])
+        #expect(await eventually { player.currentItem === items[1] })
+        #expect(await eventually { player.currentItem == nil })
+        #expect(output.opens == 1)
+        #expect(output.seconds > 2.6 && output.seconds < 3.2)
     }
 
     @Test func itsQueueIsChanged() async throws {
@@ -161,5 +224,18 @@ import Testing
         #expect(await eventually { player.currentItem == nil })
         #expect(player.rate == 0)
         #expect(looper.loopCount <= count + 1)
+    }
+
+    @Test func aLoopsSoundHasNoGap() async throws {
+        let movie = try Movie(sound: true)
+        let output = HeardOutput()
+        let player = AVQueuePlayer(playerItem: nil, audioOutput: { output })
+        let looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: movie.url))
+        player.playImmediately(atRate: 2)
+        #expect(await eventually { looper.loopCount >= 3 })
+        looper.disableLooping()
+        #expect(await eventually { player.currentItem == nil })
+        #expect(output.opens == 1)
+        #expect(output.gaps == 0)
     }
 }
