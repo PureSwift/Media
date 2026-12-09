@@ -257,9 +257,9 @@ internal final class PlaybackSession: @unchecked Sendable {
         var mustCopy = false
         // Standing by, its sound can't follow the sound before it.
         var staysHeld = false
-        // Played to its end, and still playing: where its time has run
-        // on to, and when that was.
-        var pastEnd: (time: MediaTime, since: Date)?
+        // Played to its end, or backward to its start, and still playing:
+        // where its time has run on to, when that was, and which way.
+        var pastEnd: (time: MediaTime, since: Date, backward: Bool)?
         // Whether to play: standing by, once its sound may follow.
         func wanted() -> Bool { isStandby ? goesLive && !staysHeld : wantsPlay }
         while true {
@@ -337,6 +337,11 @@ internal final class PlaybackSession: @unchecked Sendable {
                     if isPlaying { player.play() }
                 }
             }
+            if let past = pastEnd, past.backward != (player.rate < 0) {
+                // Turned around, it's in the item again.
+                pastEnd = nil
+                if isPlaying { player.play() }
+            }
             if var past = pastEnd {
                 let date = Date()
                 if isPlaying {
@@ -346,10 +351,11 @@ internal final class PlaybackSession: @unchecked Sendable {
                 past.since = date
                 pastEnd = past
             }
-            // At its end there's nothing to play: asked to, it's paused
-            // again at once, as Apple's is.
+            // At its end there's nothing to play, nor backward at its
+            // start: asked to, it's paused again at once, as Apple's is.
             var refused = false
-            if !standby, wants, !isPlaying, pastEnd == nil, player.state == .ended {
+            let atItsStart = player.rate < 0 && player.state != .ended && player.currentTime <= .zero
+            if !standby, wants, !isPlaying, pastEnd == nil, !player.hasMoreToPlay || atItsStart {
                 condition.lock()
                 wantsPlay = false
                 condition.unlock()
@@ -391,7 +397,8 @@ internal final class PlaybackSession: @unchecked Sendable {
             pending.last?.handler?(true)
 
             let ended = !standby && isPlaying && pastEnd == nil && player.state == .ended
-            let atEnd: AtEnd? = ended ? owner?.sessionEnded(self) ?? .pauses : nil
+            let backward = player.rate < 0
+            let atEnd: AtEnd? = ended ? owner?.sessionEnded(self, backward: backward) ?? .pauses : nil
             if atEnd == .advanced {
                 // The player went on to its next item: this one is done.
                 NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
@@ -399,7 +406,7 @@ internal final class PlaybackSession: @unchecked Sendable {
             }
             if ended { lane.dropWhatFollows() }
             if atEnd == .stays {
-                pastEnd = (now, Date())
+                pastEnd = (now, Date(), backward)
             } else if ended {
                 isPlaying = false
                 condition.lock()
@@ -410,7 +417,7 @@ internal final class PlaybackSession: @unchecked Sendable {
                 let paused = atEnd == .pauses
                 owner?.sessionMoved(self, to: now, isJump: changed || paused || promoted || refused || !pending.isEmpty)
             }
-            if !standby, isPlaying, pastEnd == nil {
+            if !standby, isPlaying, pastEnd == nil, !backward {
                 // Near its end, the next item is opened; once the last of
                 // its sound is queued, the next item's may follow.
                 let last = player.soundRunsToItsEnd
