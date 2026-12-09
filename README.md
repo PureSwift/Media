@@ -227,7 +227,8 @@ for await status in item.statusUpdates where status == .readyToPlay {
 ```
 
 `AVQueuePlayer` plays items one after another, and `AVPlayerLooper` one over
-and over in it. The next item is opened a second before its turn, and its
+and over in it; an item that can't be played is passed over, its `status`
+failed. The next item is opened a second before its turn, and its
 sound queued behind the last of the sound before it, on the same stream, so
 one follows the other without a gap; its first picture is shown within a few
 milliseconds of that. Where the two don't share a sample rate and channels,
