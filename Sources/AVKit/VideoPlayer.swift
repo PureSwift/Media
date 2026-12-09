@@ -86,7 +86,7 @@ internal final class PlayerModel: ObservableObject, @unchecked Sendable {
     var isMuted: Bool { player.isMuted }
 
     /// How loud it plays, from 0 to 1, whether muted or not.
-    var volume: Double { Double(player.volume) }
+    var volume: Double { Double(min(max(player.volume, 0), 1)) }
 
     /// The speaker to show: crossed out when nothing's heard, and with
     /// fewer waves when quiet.
