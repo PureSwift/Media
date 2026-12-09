@@ -419,8 +419,25 @@ public class AVPlayer: NSObject, @unchecked Sendable {
         updateQueue(atItemEnd: true) { queue in
             guard endAction == .advance, queue.first === session.item else { return nil }
             queue.removeFirst()
+            // Past any that couldn't be opened ahead.
+            while let next = queue.first, next.status == .failed { queue.removeFirst() }
             advanced = true
             return !queue.isEmpty
+        }
+        return advanced
+    }
+
+    /// The session's item can't be played. Returns whether the player
+    /// went on from it, as a queue does: to the next, playing if it was
+    /// asked to, or to nothing after the last.
+    internal func sessionFailed(_ session: PlaybackSession) -> Bool {
+        guard hasQueue else { return false }
+        var advanced = false
+        updateQueue { queue in
+            guard endAction == .advance, queue.first === session.item else { return nil }
+            queue.removeFirst()
+            advanced = true
+            return wantsPlay && !queue.isEmpty
         }
         return advanced
     }
