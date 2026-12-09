@@ -97,7 +97,7 @@ let package = Package(
         // by this package's on Linux.
         .testTarget(
             name: "AVFoundationConformanceTests",
-            dependencies: ["MediaCore", "PixelBuffers", "VideoCodec", "MediaFiles"] + conformanceDependencies
+            dependencies: ["MediaCore", "PixelBuffers", "VideoCodec", "AudioCodec", "MediaFiles"] + conformanceDependencies
         ),
     ] + appleTargets
 )
