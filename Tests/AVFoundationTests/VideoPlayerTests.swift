@@ -30,6 +30,14 @@ import Testing
         model.togglePlaying()
         #expect(!model.isPlaying)
         #expect(changes.value >= 3)
+
+        // At the item's end, the button plays it from the start.
+        player.playImmediately(atRate: 4)
+        #expect(await eventually { !model.isPlaying && model.time > 0.9 })
+        model.togglePlaying()
+        #expect(model.isPlaying)
+        #expect(await eventually { model.time < 0.5 })
+        #expect(await eventually { !model.isPlaying && model.time > 0.9 })
         _ = subscription
     }
 
