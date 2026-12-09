@@ -398,6 +398,39 @@ final class TestAudioOutput: AudioOutput {
         }
     }
 
+    @Test func tellsWhenItsSoundRunsToItsEnd() throws {
+        try withMovie { path in
+            let output = TestAudioOutput()
+            let player = try Player(url: path, audioOutput: output)
+            #expect(!player.soundRunsToItsEnd)
+            player.play()
+            // Not while there's more to read; then, with the last of the
+            // sound queued and still to play, until it has ended.
+            var told = 0
+            for _ in 0..<200 where player.state == .playing {
+                try player.update()
+                if player.soundRunsToItsEnd {
+                    told += 1
+                    #expect(output.queued > .zero || told > 1)
+                    #expect(player.currentTime.seconds > 0.4)
+                }
+                output.play(PlayerTests.seconds(10))
+            }
+            #expect(player.state == .ended)
+            #expect(told > 10)
+            #expect(!player.soundRunsToItsEnd)
+        }
+        // Without sound, there's none to follow.
+        try withMovie(audio: false) { path in
+            let clock = ManualClock()
+            let player = try Player(url: path, clock: clock)
+            player.play()
+            clock.now = PlayerTests.seconds(990)
+            try player.update()
+            #expect(!player.soundRunsToItsEnd)
+        }
+    }
+
     @Test func tellsTheOutputHowLoud() throws {
         try withMovie { path in
             let output = TestAudioOutput()
