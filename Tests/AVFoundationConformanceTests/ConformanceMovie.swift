@@ -91,10 +91,10 @@ func wait(_ seconds: Double) async {
 /// Linux the difference is a known issue, which fails once it's gone, so
 /// that this is taken out when the two agree.
 @MainActor
-func knownDifference(_ difference: Comment, _ body: @MainActor () -> Void) {
+func knownDifference(_ difference: Comment, _ body: @MainActor () async -> Void) async {
     #if os(Linux)
-    withKnownIssue(difference) { body() }
+    await withKnownIssue(difference) { await body() }
     #else
-    body()
+    await body()
     #endif
 }
