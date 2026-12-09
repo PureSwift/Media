@@ -162,8 +162,11 @@ instead, where it's within the tolerance, and `currentTime` is then where it
 landed.
 
 `setRate` plays from a thirty-second of the media's own rate to thirty-two
-times it,
-while playing or paused. The sound keeps its pitch, and what was queued at
+times it, and backward at those rates, below zero, without sound,
+while playing or paused. Backward, the pictures from a keyframe on are
+decoded in software and shown last to first; played to its start, it has
+ended, and `hasMoreToPlay` says whether `play` goes on from where it is or
+starts again from the other end. The sound keeps its pitch, and what was queued at
 the old rate is queued again at the new one, so the change is heard at once:
 
 ```swift
@@ -253,8 +256,9 @@ time. An item plays at a thirty-second of its
 own rate to thirty-two times it (`rate`, `defaultRate`, `playImmediately(atRate:)`),
 its sound at the same pitch. As Apple's, `rate` and `volume` say what they
 were given, and one outside what can be played is played as the nearest
-within; unlike Apple's, there's no playing backward, and a rate below zero
-pauses. `volume` and
+within. A rate below zero plays backward, without sound, to the item's
+start, where it pauses, or its time runs on with `actionAtItemEnd` of
+`.none`, as Apple's does. `volume` and
 `isMuted` are kept from one item to the next.
 
 The `AVFoundationConformanceTests` run the same tests of a player, a queue
