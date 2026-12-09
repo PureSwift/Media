@@ -46,9 +46,7 @@ import Testing
         #expect(player.currentItem == nil)
         #expect(player.rate == 0)
         #expect(player.timeControlStatus == .paused)
-        knownDifference("Without an item, the time is zero, where Apple's isn't a time") {
-            #expect(!player.currentTime().isNumeric)
-        }
+        #expect(!player.currentTime().isValid)
         #expect(await !player.seek(to: .zero))
 
         // Asked to play, it waits for something to.
@@ -64,9 +62,7 @@ import Testing
 
         player.replaceCurrentItem(with: nil)
         #expect(player.currentItem == nil)
-        knownDifference("Without an item, the time is zero, where Apple's isn't a time") {
-            #expect(!player.currentTime().isNumeric)
-        }
+        #expect(!player.currentTime().isValid)
     }
 
     @Test func itPlaysToItsEndAndPauses() async throws {
@@ -150,17 +146,48 @@ import Testing
         let player = AVPlayer(url: movie.url)
         let item = try #require(player.currentItem)
         #expect(await eventually { item.status == .readyToPlay })
-        // Apple's says the rate it was given, whatever it can play.
-        knownDifference("A rate is brought within a quarter to four times, and one below zero pauses") {
-            player.rate = 8
-            #expect(player.rate == 8)
-            player.rate = 0.1
-            #expect(player.rate == 0.1)
-            player.rate = -1
+        // It says the rate it was given, and plays at it.
+        player.rate = 0.1
+        #expect(player.rate == 0.1)
+        await wait(0.3)
+        #expect(player.currentTime().seconds < 0.1)
+        player.pause()
+        #expect(await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero))
+        let start = Date()
+        player.rate = 8
+        #expect(player.rate == 8)
+        #expect(await eventually { player.rate == 0 && player.currentTime().seconds > 0.9 })
+        #expect(Date().timeIntervalSince(start) < 0.6)
+
+        // `play` plays at the default rate, whatever it is: not at all,
+        // at none.
+        player.defaultRate = 16
+        #expect(player.defaultRate == 16)
+        player.defaultRate = 0
+        #expect(player.defaultRate == 0)
+        #expect(await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero))
+        player.play()
+        #expect(player.rate == 0)
+        await wait(0.1)
+        #expect(player.currentTime() == .zero)
+        player.playImmediately(atRate: 0)
+        #expect(player.rate == 0)
+        #expect(player.timeControlStatus == .paused)
+    }
+
+    @Test func itPlaysBackward() async throws {
+        let movie = try ConformanceMovie()
+        let player = AVPlayer(url: movie.url)
+        let item = try #require(player.currentItem)
+        #expect(await eventually { item.status == .readyToPlay })
+        #expect(await player.seek(to: time(0.8), toleranceBefore: .zero, toleranceAfter: .zero))
+        player.rate = -1
+        await knownDifference("There's no playing backward: a rate below zero pauses") {
             #expect(player.rate == -1)
-            player.pause()
-            player.defaultRate = 16
-            #expect(player.defaultRate == 16)
+            #expect(await eventually(within: 2) { player.currentTime().seconds < 0.5 })
+            // To its start, where it's paused.
+            #expect(await eventually(within: 2) { player.rate == 0 })
+            #expect(abs(player.currentTime().seconds) < 0.05)
         }
         player.pause()
     }
@@ -172,13 +199,11 @@ import Testing
         player.isMuted = true
         #expect(player.isMuted)
         #expect(player.volume == 0.25)
-        // Apple's says the volume it was given.
-        knownDifference("A volume is brought within 0 to 1") {
-            player.volume = 3
-            #expect(player.volume == 3)
-            player.volume = -1
-            #expect(player.volume == -1)
-        }
+        // It says the volume it was given.
+        player.volume = 3
+        #expect(player.volume == 3)
+        player.volume = -1
+        #expect(player.volume == -1)
     }
 
     @Test func itSeeks() async throws {
@@ -205,9 +230,7 @@ import Testing
 
         // Past the end is the end, and before the start the start.
         #expect(await player.seek(to: time(5), toleranceBefore: .zero, toleranceAfter: .zero))
-        knownDifference("A seek past the end leaves the time where it was asked for, not at the end") {
-            #expect(abs(player.currentTime().seconds - 1) < 0.05)
-        }
+        #expect(abs(player.currentTime().seconds - 1) < 0.05)
         #expect(await player.seek(to: time(-5), toleranceBefore: .zero, toleranceAfter: .zero))
         #expect(player.currentTime().seconds == 0)
 
