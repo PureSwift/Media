@@ -253,6 +253,11 @@ own rate to four times it (`rate`, `defaultRate`, `playImmediately(atRate:)`),
 its sound at the same pitch; there's no playing backward. `volume` and
 `isMuted` are kept from one item to the next.
 
+The `AVFoundationConformanceTests` run the same tests of a player, a queue
+and a looper against Apple's AVFoundation on its platforms and against this
+package's on Linux, so that neither says what the other doesn't do. Where
+this package's still differs, the test says so, as a known issue on Linux.
+
 ## Building
 
 Swift 6.0 or later. On Apple platforms, macOS 15, iOS 18, tvOS 18, watchOS 11
