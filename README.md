@@ -278,8 +278,8 @@ start, where it pauses, or its time runs on with `actionAtItemEnd` of
 `.none`, as Apple's does. `volume` and
 `isMuted` are kept from one item to the next.
 
-The `AVFoundationConformanceTests` run the same tests of a player, a queue
-and a looper against Apple's AVFoundation on its platforms and against this
+The `AVFoundationConformanceTests` run the same tests of an asset, an item,
+a player, a queue and a looper, with sound and without, against Apple's AVFoundation on its platforms and against this
 package's on Linux, so that neither says what the other doesn't do. Where
 this package's still differs, the test says so, as a known issue on Linux.
 
