@@ -13,8 +13,8 @@ import MediaPlayback
 /// updates what the player is doing as it changes.
 ///
 /// An item plays at a quarter of its own rate to four times it, its sound
-/// at the same pitch. Unlike Apple's, `play` at an item's end starts it
-/// again from the beginning.
+/// at the same pitch. As with Apple's, `play` at an item's end plays
+/// nothing, and the player is paused again at once: seek back first.
 public class AVPlayer: NSObject, @unchecked Sendable {
 
     public enum Status: Int, Hashable, Sendable {
@@ -31,11 +31,14 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     public enum ActionAtItemEnd: Int, Hashable, Sendable {
-        /// An `AVQueuePlayer` goes on to its next item, playing; a player
-        /// without a queue pauses.
+        /// An `AVQueuePlayer` goes on to its next item, playing. Not for a
+        /// player without a queue, where setting it stops the program, as
+        /// Apple's throws.
         case advance = 0
+        /// Pauses at the item's end.
         case pause = 1
-        /// As `pause`: an item that has ended has nothing more to play.
+        /// Stays on the item, still playing: its time runs on past its
+        /// end, as Apple's does, until it's paused or moved.
         case none = 2
     }
 
@@ -269,15 +272,21 @@ public class AVPlayer: NSObject, @unchecked Sendable {
     }
 
     public var timeControlStatus: TimeControlStatus {
-        let (item, playing) = locked { (session?.item, session?.isPlayRequested ?? wantsPlay) }
-        guard playing else { return .paused }
+        let (item, playing, waits) = locked {
+            (session?.item, session?.isPlayRequested ?? wantsPlay, session?.isWaitingAfterFailure ?? false)
+        }
+        // An item that failed while asked to play still waits, as
+        // Apple's, though its rate is 0.
+        guard playing || waits else { return .paused }
         return item?.status == .readyToPlay ? .playing : .waitingToPlayAtSpecifiedRate
     }
 
-    /// What happens when the item ends: it pauses, whichever is set.
+    /// What happens when the item ends: the player pauses, unless told to
+    /// stay, or, with a queue, to go on.
     public var actionAtItemEnd: ActionAtItemEnd {
         get { locked { endAction } }
         set {
+            precondition(newValue != .advance || hasQueue, "AVPlayerActionAtItemEndAdvance is not allowed for a player of class AVPlayer")
             locked { endAction = newValue }
             if newValue != .advance { dropPrerolled() }
         }
@@ -410,12 +419,14 @@ public class AVPlayer: NSObject, @unchecked Sendable {
         notifyChange()
     }
 
-    /// The session's item played to its end. Returns whether the player
-    /// went on from it: to the next in its queue, playing, or to nothing
-    /// after the last, still asked to play, as Apple's is. The session is
-    /// done with when it did.
-    internal func sessionEnded(_ session: PlaybackSession) -> Bool {
-        guard hasQueue else { return false }
+    /// The session's item played to its end. Returns what the player does:
+    /// goes on from it, to the next in its queue, playing, or to nothing
+    /// after the last, still asked to play, as Apple's is, and the
+    /// session is done with; or pauses; or stays on it, playing.
+    internal func sessionEnded(_ session: PlaybackSession) -> PlaybackSession.AtEnd {
+        let action = actionAtItemEnd
+        guard action != .none else { return .stays }
+        guard hasQueue, action == .advance else { return .pauses }
         var advanced = false
         updateQueue(atItemEnd: true) { queue in
             guard endAction == .advance, queue.first === session.item else { return nil }
@@ -425,7 +436,7 @@ public class AVPlayer: NSObject, @unchecked Sendable {
             advanced = true
             return true
         }
-        return advanced
+        return advanced ? .advanced : .pauses
     }
 
     /// The session's item can't be played. Returns whether the player
