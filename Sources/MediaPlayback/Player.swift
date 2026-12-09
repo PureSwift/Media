@@ -206,6 +206,18 @@ public final class Player {
         return position + MediaTime(seconds: elapsed.seconds * rate, timescale: 1_000_000_000)
     }
 
+    /// Whether it's playing the last of its sound, all of it with the
+    /// output, and has no picture to show after the sound ends, or none
+    /// more than a twentieth of a second after. What plays next can be
+    /// queued behind its sound then, to follow it without a gap.
+    public var soundRunsToItsEnd: Bool {
+        guard state == .playing, followsAudio, output != nil, endOfFile else { return false }
+        guard tempo == nil || tempoFinished else { return false }
+        guard let last = pictures.last ?? picture else { return true }
+        let pictureEnd = last.presentationTime + (last.duration.isNumeric ? last.duration : .zero)
+        return audioEnd + MediaTime(value: 1, timescale: 20) >= pictureEnd
+    }
+
     /// Plays at `rate` times the media's own rate, from where it is: what
     /// it plays next, or is playing. A rate outside `Player.rates` is
     /// brought inside. The sound keeps its pitch; what was queued at the
