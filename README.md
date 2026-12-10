@@ -247,6 +247,12 @@ rest, and `seekableTimeRanges` and `loadedTimeRanges`, which are all of it
 for a file. It's sought with `seek(to:)` like its player; sought before a
 player plays it, it starts there.
 
+`step(byCount:)` pauses and moves by pictures, forward or back, to where
+each starts and no further than the item's start or end; sound alone moves
+a quarter of a second a step, as Apple's does. Pictures are counted by the
+video's frame rate. Apple's steps by pictures only while a layer or an
+output shows them; this player always has a surface they go to.
+
 `AVQueuePlayer` plays items one after another, and `AVPlayerLooper` one over
 and over in it; an item that can't be played is passed over, its `status`
 failed, and after the last the player still waits to play, so that one put
