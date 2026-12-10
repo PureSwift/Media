@@ -47,8 +47,10 @@ import Testing
         #expect(tracks.map(\.trackID) == [1])
         #expect(try await asset.loadTracks(withMediaType: .video).isEmpty)
         #expect(abs(duration.seconds - 1) < 0.05)
-        // Apple's leaves out what the encoder put before the sound, which
-        // it takes to be more than the file says.
+        // Apple's takes AAC to start with 2112 samples that aren't sound.
+        // This file says 1024 and has them left out, as it reads the track
+        // itself, all 48000 samples of it: but the other 1088 it takes
+        // off the end of how long the asset lasts, and stops playing there.
         await knownDifference("Sound alone lasts as long as the file says, a few hundredths of a second more than by Apple's") {
             #expect(abs(duration.seconds - 0.977) < 0.005)
         }
@@ -78,9 +80,7 @@ import Testing
         #expect(took > 0.8 && took < 1.6, "\(took) seconds")
         #expect(abs(player.currentTime().seconds - 1) < 0.05)
         #expect(await eventually { ended.value == 1 })
-        await knownDifference("At its end, its time is where its sound ended, which may be just past how long it lasts") {
-            #expect(player.currentTime() == item.duration)
-        }
+        #expect(player.currentTime() == item.duration)
 
         // Half as fast.
         #expect(await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero))
