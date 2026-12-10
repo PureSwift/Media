@@ -174,6 +174,48 @@ import VideoCodec
         }
     }
 
+    #if os(macOS)
+    /// An M4A as Apple's encoder writes it says how much of it is sound
+    /// in a tag, not in its timestamps: read, its sound starts at zero and
+    /// lasts as long as what was encoded, as by Apple's own reader.
+    @Test func readsAnM4AFromApplesEncoderWithoutItsPriming() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MediaFilesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // A second of a tone, as a WAV file: 48 kHz, 16 bits, one channel.
+        var wave = Data()
+        func append<Value: FixedWidthInteger>(_ value: Value) { withUnsafeBytes(of: value.littleEndian) { wave.append(contentsOf: $0) } }
+        wave.append(contentsOf: Array("RIFF".utf8)); append(UInt32(36 + 96000))
+        wave.append(contentsOf: Array("WAVEfmt ".utf8)); append(UInt32(16)); append(UInt16(1)); append(UInt16(1))
+        append(UInt32(48000)); append(UInt32(96000)); append(UInt16(2)); append(UInt16(16))
+        wave.append(contentsOf: Array("data".utf8)); append(UInt32(96000))
+        for frame in 0..<48000 { append(Int16(8000 * sin(Double(frame) * 0.05))) }
+        let source = directory.appendingPathComponent("tone.wav")
+        try wave.write(to: source)
+        let file = directory.appendingPathComponent("tone.m4a")
+        let convert = Process()
+        convert.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+        convert.arguments = ["-f", "m4af", "-d", "aac", source.path, file.path]
+        try convert.run()
+        convert.waitUntilExit()
+        try #require(convert.terminationStatus == 0)
+
+        let reader = try MediaReader(url: file.path)
+        let track = try #require(reader.tracks.first)
+        #expect(reader.tracks.count == 1)
+        #expect(track.duration == MediaTime(value: 48000, timescale: 48000))
+        #expect(reader.duration == track.duration)
+        // The priming is timed before zero, as an MP4's edit list has it.
+        var times: [MediaTime] = []
+        while let (_, sample) = try reader.nextSample() { times.append(sample.presentationTime) }
+        #expect(times.first == MediaTime(value: -2112, timescale: 48000))
+        #expect(times == times.sorted())
+        let last = try #require(times.last)
+        #expect(last < track.duration && last.seconds > 0.95)
+    }
+    #endif
+
     @Test func seeksToTheKeyframeBefore() throws {
         let (format, written) = try encoded(count: 15)
         try withTemporaryFile(named: "pictures.mkv") { path in
