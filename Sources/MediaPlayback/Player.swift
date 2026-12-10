@@ -413,7 +413,14 @@ public final class Player {
             hostStart = state == .playing ? clock.now : nil
             followsAudio = false
         }
-        if state == .playing, endOfFile, pictures.isEmpty, !followsAudio {
+        if state == .playing, videoDecoder == nil, audioDecoder == nil {
+            // None of it is decoded, as sound alone with nothing to play
+            // it to: it lasts as long as the file says, by the host clock.
+            if !duration.isNumeric || now >= duration {
+                pause()
+                state = .ended
+            }
+        } else if state == .playing, endOfFile, pictures.isEmpty, !followsAudio {
             let pictureEnd = picture.map { $0.presentationTime + ($0.duration.isNumeric ? $0.duration : .zero) } ?? .zero
             if now >= pictureEnd {
                 pause()
