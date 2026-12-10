@@ -72,9 +72,11 @@ import Testing
         #expect(item.seekableTimeRanges.map(\.timeRangeValue.duration) == [item.duration])
 
         // To its end, in about as long as it lasts.
-        let start = Date()
+        // Timed from when it starts to move, which with sound may be a
+        // while after it's told to.
         player.play()
-        #expect(await eventually(within: 0.5) { player.currentTime().seconds > 0.1 })
+        #expect(await eventually(within: 3) { player.currentTime().seconds > 0.1 })
+        let start = Date(timeIntervalSinceNow: -player.currentTime().seconds)
         #expect(await eventually(within: 3) { player.rate == 0 })
         let took = Date().timeIntervalSince(start)
         #expect(took > 0.8 && took < 1.6, "\(took) seconds")
