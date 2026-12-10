@@ -395,7 +395,9 @@ internal final class PlaybackSession: @unchecked Sendable {
                     mustCopy = exports
                 }
             }
-            let now = pastEnd?.time ?? player.currentTime
+            // Its sound may end just past how long the file says it lasts:
+            // its time doesn't, until it's left to run on past its end.
+            let now = pastEnd?.time ?? (player.duration.isNumeric ? min(player.currentTime, player.duration) : player.currentTime)
             let isHardwareDecoded = player.isHardwareAccelerated
             item.update { state in
                 state.currentTime = now
