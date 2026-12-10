@@ -65,7 +65,7 @@ final class TestAudioOutput: AudioOutput {
     }
 
     /// Writes the file to a directory of its own, and plays it with `body`.
-    private func withMovie<T>(audio: Bool = true, named name: String = "movie.mkv", _ body: (String) throws -> T) throws -> T {
+    private func withMovie<T>(video hasVideo: Bool = true, audio: Bool = true, named name: String = "movie.mkv", _ body: (String) throws -> T) throws -> T {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PlayerTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -75,7 +75,7 @@ final class TestAudioOutput: AudioOutput {
             codec: .mpeg4Video, width: 32, height: 32, timescale: 30, keyframeInterval: 5
         ))
         var pictures: [SampleBuffer] = []
-        for index in 0..<30 {
+        for index in 0..<(hasVideo ? 30 : 0) {
             let picture = PixelBuffer(width: 32, height: 32, format: .i420)
             // One corner changes from picture to picture, so that those
             // between keyframes are coded as changes from the one before.
@@ -87,10 +87,10 @@ final class TestAudioOutput: AudioOutput {
             }
             pictures += try video.encode(picture, presentationTime: MediaTime(value: Int64(index), timescale: 30), keyframe: index % 5 == 0)
         }
-        pictures += try video.finish()
+        if hasVideo { pictures += try video.finish() }
 
         let writer = try MediaWriter(url: path)
-        let videoTrack = try writer.addTrack(.video(video.format), timescale: 30)
+        let videoTrack = hasVideo ? try writer.addTrack(.video(video.format), timescale: 30) : 0
         var sound: [SampleBuffer] = []
         var audioTrack = 0
         if audio {
@@ -242,6 +242,30 @@ final class TestAudioOutput: AudioOutput {
             #expect(near(player.currentTime, 833))
             clock.now = Self.seconds(100)
             #expect(frame(try player.update()) == 28)
+        }
+    }
+
+    @Test func soundAloneWithNoOutputEndsByTheHostClock() throws {
+        try withMovie(video: false) { path in
+            let clock = ManualClock()
+            let player = try Player(url: path, clock: clock)
+            player.play()
+            #expect(try player.update() == nil)
+            clock.now = Self.seconds(500)
+            try player.update()
+            #expect(player.state == .playing)
+            #expect(near(player.currentTime, 500))
+            clock.now = player.duration + Self.seconds(10)
+            try player.update()
+            #expect(player.state == .ended)
+            // Backward from there, to its start.
+            try player.setRate(-1)
+            player.play()
+            #expect(player.state == .playing)
+            clock.now = clock.now + player.duration + Self.seconds(10)
+            try player.update()
+            #expect(player.state == .ended)
+            #expect(player.currentTime == .zero)
         }
     }
 
