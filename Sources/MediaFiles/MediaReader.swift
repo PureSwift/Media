@@ -53,6 +53,11 @@ public final class MediaReader {
     /// The tracks read; not every demuxer skips the others itself.
     private var selected: Set<Int>
 
+    /// By how much each track's samples are timed late, in the track's own
+    /// scale: the encoder's priming, where the file tells of it apart from
+    /// its timestamps, so that its sound starts at zero.
+    private var priming: [Int: Int64] = [:]
+
     /// Opens and probes a file or stream: a path, or a URL in any protocol
     /// FFmpeg has (file, http, https, hls…).
     public init(url: String) throws {
@@ -66,6 +71,8 @@ public final class MediaReader {
             throw MediaFilesError.cannotOpen(url, message: MediaFilesError.describe(probed))
         }
         var tracks: [Track] = []
+        var priming: [Int: Int64] = [:]
+        let gapless = Gapless(av_dict_get(context.pointee.metadata, "iTunSMPB", nil, 0).flatMap { $0.pointee.value }.map { String(cString: $0) })
         for index in 0..<Int(context.pointee.nb_streams) {
             guard let stream = context.pointee.streams[index], let parameters = stream.pointee.codecpar,
                   var format = FormatDescription(parameters: parameters) else { continue }
@@ -89,12 +96,26 @@ public final class MediaReader {
             case .other:
                 break
             }
+            var duration = stream.pointee.duration > 0 ? MediaTime(timestamp: stream.pointee.duration, timeBase: timeBase) : MediaTime.invalid
+            if case .audio(let audio) = format, let gapless, priming.isEmpty, timeBase.num == 1,
+               Double(timeBase.den) == audio.sampleRate, stream.pointee.start_time == gapless.priming {
+                // An M4A as Apple's encoder writes it: its samples are
+                // timed from the priming's start, and how much of them is
+                // sound is in a tag. libavformat reads the priming from
+                // it, and leaves the times and the length as they are.
+                priming[index] = gapless.priming
+                if gapless.length > 0 {
+                    duration = MediaTime(value: gapless.length, timescale: timeBase.den)
+                } else if duration.isNumeric {
+                    duration = duration - MediaTime(value: gapless.priming, timescale: timeBase.den)
+                }
+            }
             let language = av_dict_get(stream.pointee.metadata, "language", nil, 0).flatMap { $0.pointee.value }.map { String(cString: $0) }
             tracks.append(Track(
                 id: index,
                 format: format,
                 timescale: timeBase.den,
-                duration: stream.pointee.duration > 0 ? MediaTime(timestamp: stream.pointee.duration, timeBase: timeBase) : .invalid,
+                duration: duration,
                 language: language == "und" ? nil : language,
                 isDefault: stream.pointee.disposition & AV_DISPOSITION_DEFAULT != 0,
                 frameRate: frameRate
@@ -105,8 +126,16 @@ public final class MediaReader {
         self.packet = packet
         self.tracks = tracks
         self.selected = Set(tracks.map(\.id))
-        self.duration = context.pointee.duration > 0
-            ? MediaTime(value: context.pointee.duration, timescale: Int32(AV_TIME_BASE)) : .invalid
+        self.priming = priming
+        let whole = context.pointee.duration > 0
+            ? MediaTime(value: context.pointee.duration, timescale: Int32(AV_TIME_BASE)) : MediaTime.invalid
+        if priming.isEmpty {
+            self.duration = whole
+        } else {
+            // As long as its longest track, now that one is shorter.
+            let longest = tracks.map(\.duration).filter(\.isNumeric).max()
+            self.duration = tracks.allSatisfy(\.duration.isNumeric) ? longest ?? whole : whole
+        }
         // Only the tracks described are read.
         let described = Set(tracks.map(\.id))
         for index in 0..<Int(context.pointee.nb_streams) where !described.contains(index) {
@@ -149,6 +178,10 @@ public final class MediaReader {
                 av_packet_unref(packet)
                 continue
             }
+            if let late = priming[index] {
+                if packet.pointee.pts != cffmpeg_format_no_timestamp() { packet.pointee.pts -= late }
+                if packet.pointee.dts != cffmpeg_format_no_timestamp() { packet.pointee.dts -= late }
+            }
             return (index, sample(of: track, timeBase: stream.pointee.time_base))
         }
     }
@@ -186,5 +219,24 @@ public final class MediaReader {
         guard let context, time.isNumeric else { return }
         let timestamp = time.timestamp(in: AVRational(num: 1, den: Int32(AV_TIME_BASE)))
         try check(av_seek_frame(context, -1, timestamp, cffmpeg_format_seek_backward()))
+    }
+}
+
+/// What an `iTunSMPB` tag says, for playing without gaps: how many samples
+/// the encoder put before the sound, and how many the sound is.
+private struct Gapless {
+
+    var priming: Int64
+
+    /// Zero when the tag doesn't say.
+    var length: Int64
+
+    /// The tag's fields are hexadecimal, after one that's zero: the
+    /// priming, the padding at the end, and the sound's length.
+    init?(_ tag: String?) {
+        guard let fields = tag?.split(separator: " "), fields.count >= 3,
+              let priming = Int64(fields[1], radix: 16), priming > 0, priming < 16384 else { return nil }
+        self.priming = priming
+        self.length = fields.count >= 4 ? Int64(fields[3], radix: 16) ?? 0 : 0
     }
 }
