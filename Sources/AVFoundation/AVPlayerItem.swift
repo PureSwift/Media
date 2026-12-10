@@ -37,6 +37,8 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
         package var error: Error?
         package var currentTime = CMTime.zero
         package var isHardwareDecoded = false
+        /// How many pictures a second it has; zero without video.
+        package var frameRate = 0.0
     }
 
     private let lock = NSLock()
@@ -52,6 +54,12 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
     /// Where it was sought to while no player was playing it: where it
     /// starts, when one does.
     private var start: (time: CMTime, toleranceBefore: CMTime)?
+
+    /// Where the last step moves it to, until it's there, and which step
+    /// that was: the next one goes on from it.
+    private var stepping: (target: CMTime, number: Int)?
+
+    private var steps = 0
 
     /// Those told its status.
     private var statusFeeds: [ObjectIdentifier: UpdateFeed<Status>] = [:]
@@ -182,6 +190,54 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
         state.currentTime = from
         lock.unlock()
         handler(true)
+    }
+
+    // MARK: Stepping
+
+    /// Whether it steps forward: once it's ready, it does.
+    public var canStepForward: Bool { isReady }
+
+    /// Whether it steps backward.
+    public var canStepBackward: Bool { isReady }
+
+    /// Pauses its player, and moves `stepCount` pictures on, or back when
+    /// that's negative: to where each starts, and no further than its
+    /// start or its end. Sound alone moves a quarter of a second a step.
+    /// It does nothing in an item no player is playing.
+    ///
+    /// Pictures are counted by the video's frame rate, which is where
+    /// they are when they're evenly spaced.
+    public func step(byCount stepCount: Int) {
+        guard let player = lock.withLock({ self.player }), player.currentItem === self, isReady else { return }
+        player.pause()
+        lock.lock()
+        let from = stepping?.target ?? state.currentTime
+        let end = state.duration
+        let frameRate = state.frameRate
+        var target: CMTime
+        if frameRate > 0 {
+            // The picture it's in, and that many from it.
+            let picture = (from.seconds * frameRate + 0.001).rounded(.down) + Double(stepCount)
+            target = CMTime(seconds: picture / frameRate, preferredTimescale: 90000)
+        } else {
+            target = from + CMTime(value: Int64(stepCount), timescale: 4)
+        }
+        target = max(target, .zero)
+        if end.isNumeric { target = min(target, end) }
+        guard stepCount != 0, target != from else {
+            lock.unlock()
+            return
+        }
+        steps += 1
+        let number = steps
+        stepping = (target, number)
+        lock.unlock()
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            guard let self else { return }
+            self.lock.withLock {
+                if self.stepping?.number == number { self.stepping = nil }
+            }
+        }
     }
 
     /// The session's, as it opens the item: where it was sought to before.
