@@ -257,6 +257,7 @@ internal final class PlaybackSession: @unchecked Sendable {
             state.frameRate = frameRate
         }
         owner?.sessionChanged(self)
+        NotificationCenter.default.post(name: AVPlayerItem.timeJumpedNotification, object: item)
 
         var shown: PixelBuffer?
         var isPlaying = false
@@ -341,7 +342,11 @@ internal final class PlaybackSession: @unchecked Sendable {
             if !wants, isPlaying, pastEnd == nil, !pending.isEmpty { player.pause() }
             // Only the last of several seeks is made.
             pending.dropLast().forEach { $0.handler?(false) }
+            // Whether a seek moved its time, which is told of.
+            var jumped = false
             if let seek = pending.last {
+                let from = pastEnd?.time ?? player.currentTime
+                defer { jumped = player.currentTime != from }
                 // No further than its end, as Apple's.
                 let end = player.duration
                 let time = end.isNumeric && seek.time.isNumeric ? min(seek.time, end) : seek.time
@@ -441,6 +446,7 @@ internal final class PlaybackSession: @unchecked Sendable {
                 state.currentTime = now
                 state.isHardwareDecoded = isHardwareDecoded
             }
+            if jumped { NotificationCenter.default.post(name: AVPlayerItem.timeJumpedNotification, object: item) }
             pending.last?.handler?(true)
 
             let ended = !standby && isPlaying && pastEnd == nil && (player.state == .ended || reachedEndTime)
@@ -475,6 +481,7 @@ internal final class PlaybackSession: @unchecked Sendable {
                 if last { owner?.sessionGaveItsSound(self) }
             }
             if ended {
+                if atEnd == .pauses { NotificationCenter.default.post(name: AVPlayerItem.timeJumpedNotification, object: item) }
                 NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
             }
             isSettled = true
