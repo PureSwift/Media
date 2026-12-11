@@ -61,6 +61,10 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
 
     private var steps = 0
 
+    private var forwardEnd = CMTime.invalid
+
+    private var reverseEnd = CMTime.invalid
+
     /// Those told its status.
     private var statusFeeds: [ObjectIdentifier: UpdateFeed<Status>] = [:]
 
@@ -190,6 +194,26 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
         state.currentTime = from
         lock.unlock()
         handler(true)
+    }
+
+    // MARK: Where playing ends
+
+    /// Where playing forward ends, before the item's own end: there the
+    /// player does as at the item's end, and the notification is posted.
+    /// Invalid, as it is to begin with, for the item's end; so does a time
+    /// at or past that count here. Told to play from exactly there, the
+    /// player does nothing, and from past it, ends at once. Seeking and
+    /// stepping go past it.
+    public var forwardPlaybackEndTime: CMTime {
+        get { lock.withLock { forwardEnd } }
+        set { lock.withLock { forwardEnd = newValue } }
+    }
+
+    /// Where playing backward ends, after the item's start. Invalid for
+    /// the item's start.
+    public var reversePlaybackEndTime: CMTime {
+        get { lock.withLock { reverseEnd } }
+        set { lock.withLock { reverseEnd = newValue } }
     }
 
     // MARK: Stepping
