@@ -65,7 +65,10 @@ final class TestAudioOutput: AudioOutput {
     }
 
     /// Writes the file to a directory of its own, and plays it with `body`.
-    private func withMovie<T>(video hasVideo: Bool = true, audio: Bool = true, named name: String = "movie.mkv", _ body: (String) throws -> T) throws -> T {
+    private func withMovie<T>(
+        video hasVideo: Bool = true, audio: Bool = true, named name: String = "movie.mkv", keepsPriming: Bool = false,
+        _ body: (String) throws -> T
+    ) throws -> T {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PlayerTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -111,7 +114,8 @@ final class TestAudioOutput: AudioOutput {
             sound += try encoder.finish()
             // AAC's priming packet is timed before zero, which Matroska can't
             // keep: libavformat would move everything later to fit it.
-            sound.removeAll { $0.presentationTime < .zero }
+            // An MP4 keeps it, in an edit list, with how long the sound is.
+            if !keepsPriming { sound.removeAll { $0.presentationTime < .zero } }
             audioTrack = try writer.addTrack(.audio(encoder.format), timescale: 48000)
         }
         for picture in pictures { try writer.write(picture, to: videoTrack) }
@@ -266,6 +270,27 @@ final class TestAudioOutput: AudioOutput {
             try player.update()
             #expect(player.state == .ended)
             #expect(player.currentTime == .zero)
+        }
+    }
+
+    @Test func anEncodersPaddingAtTheEndIsntPlayed() throws {
+        try withMovie(named: "movie.mp4", keepsPriming: true) { path in
+            let output = TestAudioOutput()
+            let player = try Player(url: path, audioOutput: output, clock: ManualClock())
+            #expect(player.duration == Self.seconds(1000))
+            player.play()
+            var given = MediaTime.zero
+            for _ in 0..<200 where player.state == .playing {
+                try player.update()
+                for pcm in output.enqueued { given = given + pcm.duration }
+                output.enqueued = []
+                output.play(Self.seconds(20))
+            }
+            #expect(player.state == .ended)
+            // The second that was encoded, to the sample, and not the
+            // rest of its last packet.
+            #expect(given == MediaTime(value: 48000, timescale: 48000))
+            #expect(player.currentTime == player.duration)
         }
     }
 
