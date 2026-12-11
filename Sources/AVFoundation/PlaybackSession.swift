@@ -269,6 +269,9 @@ internal final class PlaybackSession: @unchecked Sendable {
         // Played to its end, or backward to its start, and still playing:
         // where its time has run on to, when that was, and which way.
         var pastEnd: (time: MediaTime, since: Date, backward: Bool)?
+        // Where it was a pass ago, to tell playing across an end time
+        // from starting past one.
+        var lastTime = time
         // Whether to play: standing by, once its sound may follow.
         func wanted() -> Bool { isStandby ? goesLive && !staysHeld : wantsPlay }
         while true {
@@ -333,6 +336,9 @@ internal final class PlaybackSession: @unchecked Sendable {
             if player.volume != volume { player.volume = volume }
             if player.isMuted != isMuted { player.isMuted = isMuted }
 
+            // Paused and sought at once, it's paused first: sought while
+            // still playing, its time would have moved on from there.
+            if !wants, isPlaying, pastEnd == nil, !pending.isEmpty { player.pause() }
             // Only the last of several seeks is made.
             pending.dropLast().forEach { $0.handler?(false) }
             if let seek = pending.last {
@@ -340,6 +346,7 @@ internal final class PlaybackSession: @unchecked Sendable {
                 let end = player.duration
                 let time = end.isNumeric && seek.time.isNumeric ? min(seek.time, end) : seek.time
                 player.seek(to: time, toleranceBefore: seek.toleranceBefore)
+                lastTime = player.currentTime
                 if pastEnd != nil {
                     // Back in the item, playing as it was.
                     pastEnd = nil
@@ -364,7 +371,15 @@ internal final class PlaybackSession: @unchecked Sendable {
             // start: asked to, it's paused again at once, as Apple's is.
             var refused = false
             let atItsStart = player.rate < 0 && player.state != .ended && player.currentTime <= .zero
-            if !standby, wants, !isPlaying, pastEnd == nil, !player.hasMoreToPlay || atItsStart {
+            // The item's own times for playing to end at, within it.
+            let whole = player.duration
+            var forwardEnd = item.forwardPlaybackEndTime
+            if !forwardEnd.isNumeric || (whole.isNumeric && forwardEnd >= whole) { forwardEnd = .invalid }
+            var reverseEnd = item.reversePlaybackEndTime
+            if !reverseEnd.isNumeric || reverseEnd <= .zero { reverseEnd = .invalid }
+            let endTime = player.rate < 0 ? reverseEnd : forwardEnd
+            let atAnEndTime = endTime.isNumeric && player.currentTime == endTime
+            if !standby, wants, !isPlaying, pastEnd == nil, !player.hasMoreToPlay || atItsStart || atAnEndTime {
                 condition.lock()
                 wantsPlay = false
                 condition.unlock()
@@ -376,10 +391,16 @@ internal final class PlaybackSession: @unchecked Sendable {
                 staysHeld = true
                 wants = false
             }
+            // Told to play from past an end time, it ends where it is.
+            var endsAtOnce = false
+            if !standby, wants, !isPlaying, pastEnd == nil, endTime.isNumeric {
+                let time = player.currentTime
+                endsAtOnce = player.rate < 0 ? time < endTime : time > endTime
+            }
             let changed = wants != isPlaying
             if changed {
                 // Past its end only its time runs, or stops.
-                if pastEnd == nil { wants ? player.play() : player.pause() }
+                if pastEnd == nil, !endsAtOnce { wants ? player.play() : player.pause() }
                 isPlaying = wants
             }
             do {
@@ -397,6 +418,21 @@ internal final class PlaybackSession: @unchecked Sendable {
                     mustCopy = exports
                 }
             }
+            // Played to an end time of the item's: it stops there, when it
+            // played across it, and where it is, when it started past it.
+            var reachedEndTime = endsAtOnce
+            if !standby, isPlaying, pastEnd == nil, player.state == .playing, endTime.isNumeric {
+                let backward = player.rate < 0
+                let time = player.currentTime
+                if backward ? time <= endTime : time >= endTime {
+                    reachedEndTime = true
+                    player.pause()
+                    if backward ? lastTime > endTime : lastTime < endTime {
+                        player.seek(to: endTime)
+                        _ = try? player.update()
+                    }
+                }
+            }
             // Its sound may end just past how long the file says it lasts:
             // its time doesn't, until it's left to run on past its end.
             let now = pastEnd?.time ?? (player.duration.isNumeric ? min(player.currentTime, player.duration) : player.currentTime)
@@ -407,7 +443,8 @@ internal final class PlaybackSession: @unchecked Sendable {
             }
             pending.last?.handler?(true)
 
-            let ended = !standby && isPlaying && pastEnd == nil && player.state == .ended
+            let ended = !standby && isPlaying && pastEnd == nil && (player.state == .ended || reachedEndTime)
+            lastTime = now
             let backward = player.rate < 0
             let atEnd: AtEnd? = ended ? owner?.sessionEnded(self, backward: backward) ?? .pauses : nil
             if atEnd == .advanced {
@@ -432,7 +469,8 @@ internal final class PlaybackSession: @unchecked Sendable {
                 // Near its end, the next item is opened; once the last of
                 // its sound is queued, the next item's may follow.
                 let last = player.soundRunsToItsEnd
-                let left = player.duration.isNumeric ? (player.duration - now).seconds : .infinity
+                let end = forwardEnd.isNumeric ? forwardEnd : player.duration
+                let left = end.isNumeric ? (end - now).seconds : .infinity
                 if last || left <= PlaybackSession.lead * player.rate { owner?.sessionNearsEnd(self) }
                 if last { owner?.sessionGaveItsSound(self) }
             }
