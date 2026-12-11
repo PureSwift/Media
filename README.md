@@ -259,6 +259,10 @@ at the item's end, a queue goes on, and the notification is posted. Seeking
 and stepping go past them. An end time past the item's end counts as none;
 Apple's player's time runs on to it.
 
+`AVPlayerItem.timeJumpedNotification` is posted when an item's time moves
+other than by playing: when it's ready, when a seek or a step moves it, and
+when it pauses at its end.
+
 `AVQueuePlayer` plays items one after another, and `AVPlayerLooper` one over
 and over in it; an item that can't be played is passed over, its `status`
 failed, and after the last the player still waits to play, so that one put
