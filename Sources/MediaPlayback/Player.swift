@@ -96,6 +96,10 @@ public final class Player {
     /// Whether time follows the sound; not once it has run out.
     private var followsAudio: Bool
 
+    /// Where the sound's track ends, when the file says: what's decoded
+    /// past it is an encoder's padding, and isn't played.
+    private var soundEnd: MediaTime?
+
     /// Where the host's clock counts from, and when it started; nil while
     /// paused.
     private var position: MediaTime = .zero
@@ -217,6 +221,7 @@ public final class Player {
         self.clock = clock
         self.audioEnd = .zero
         self.followsAudio = audioDecoder != nil
+        self.soundEnd = audioDecoder != nil ? audioTrack.flatMap { $0.duration.isNumeric ? $0.duration : nil } : nil
     }
 
     /// Where playback is: the sound's played, or the host clock's time
@@ -578,7 +583,7 @@ public final class Player {
     private func enqueue(_ decoded: [SampleBuffer]) throws {
         guard output != nil, let audioFormat, let bytesPerFrame = audioFormat.bytesPerFrame else { return }
         for decoded in decoded {
-            guard let pcm = trimmed(decoded, toStartAt: startTime) else { continue }
+            guard let pcm = trimmed(decoded, toStartAt: startTime).flatMap(withinItsTrack) else { continue }
             if !audioStarted {
                 audioStarted = true
                 let gap = Int(((pcm.presentationTime - startTime).seconds * audioFormat.sampleRate).rounded())
@@ -621,6 +626,30 @@ public final class Player {
         pcm.sampleCount -= cut
         pcm.timing.presentationTime = pcm.presentationTime + MediaTime(value: Int64(cut), timescale: rate)
         pcm.timing.duration = MediaTime(value: Int64(pcm.sampleCount), timescale: rate)
+        return pcm
+    }
+
+    /// PCM up to where its track ends: an encoder pads its last packet,
+    /// and the file says where the sound stops. Nil when it's all padding.
+    private func withinItsTrack(_ pcm: SampleBuffer) -> SampleBuffer? {
+        guard let end = soundEnd, let audioFormat, let bytesPerFrame = audioFormat.bytesPerFrame else { return pcm }
+        let start = pcm.presentationTime
+        guard start + pcm.duration > end else { return pcm }
+        if start >= end {
+            // Padding is a packet or so. More than that, and the track is
+            // longer than the file says: all of it is played.
+            guard (start - end).seconds >= 0.1 else { return nil }
+            soundEnd = nil
+            return pcm
+        }
+        guard let data = pcm.data else { return pcm }
+        let kept = Int(((end - start).seconds * audioFormat.sampleRate).rounded())
+        guard kept > 0 else { return nil }
+        guard kept < pcm.sampleCount else { return pcm }
+        var pcm = pcm
+        pcm.content = .data(data[0..<kept * bytesPerFrame])
+        pcm.sampleCount = kept
+        pcm.timing.duration = MediaTime(value: Int64(kept), timescale: Int32(audioFormat.sampleRate.rounded()))
         return pcm
     }
 
