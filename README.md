@@ -253,6 +253,12 @@ a quarter of a second a step, as Apple's does. Pictures are counted by the
 video's frame rate. Apple's steps by pictures only while a layer or an
 output shows them; this player always has a surface they go to.
 
+`forwardPlaybackEndTime` ends playing before the item's own end, and
+`reversePlaybackEndTime` backward after its start: there the player does as
+at the item's end, a queue goes on, and the notification is posted. Seeking
+and stepping go past them. An end time past the item's end counts as none;
+Apple's player's time runs on to it.
+
 `AVQueuePlayer` plays items one after another, and `AVPlayerLooper` one over
 and over in it; an item that can't be played is passed over, its `status`
 failed, and after the last the player still waits to play, so that one put
