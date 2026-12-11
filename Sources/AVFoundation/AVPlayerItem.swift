@@ -27,6 +27,12 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
     /// its end because it couldn't be read or decoded.
     public static let failedToPlayToEndTimeNotification = Notification.Name("AVPlayerItemFailedToPlayToEndTimeNotification")
 
+    /// Posted, with the item as its object, when the item's time moves
+    /// other than by playing: when it's ready, where it starts; when a
+    /// seek or a step moves it; and when it pauses at its end. From the
+    /// player's thread, where Apple's is from the main one.
+    public static let timeJumpedNotification = Notification.Name("AVPlayerItemTimeJumpedNotification")
+
     public let asset: AVAsset
 
     /// What the player found, and where it is.
