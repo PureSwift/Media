@@ -54,6 +54,9 @@ public final class Player {
 
     /// The track whose pictures it shows: the first video track it can
     /// decode.
+    /// All the file's tracks, played or not.
+    public var tracks: [MediaReader.Track] { reader.tracks }
+
     public let videoTrack: MediaReader.Track?
 
     /// The track it plays: the first audio track it can decode, when there's
