@@ -11,13 +11,15 @@ import VideoCodec
 /// a keyframe every five, and no sound unless asked for, so that it plays
 /// the same with no device to play to. With sound, it has a second of a
 /// quiet tone in stereo AAC, at 48 kHz, and with that only, no pictures.
+/// Given languages, it has a track of sound in each, the first the one the
+/// file has play.
 final class ConformanceMovie: Sendable {
 
     let url: URL
 
     private let directory: URL
 
-    init(video: Bool = true, sound: Bool = false) throws {
+    init(video: Bool = true, sound: Bool = false, languages: [String] = []) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("AVFoundationConformanceTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         url = directory.appendingPathComponent("movie.mp4")
@@ -40,8 +42,8 @@ final class ConformanceMovie: Sendable {
             track = try writer.addTrack(.video(encoder.format), timescale: 30)
         }
         var packets: [SampleBuffer] = []
-        var soundTrack = 0
-        if sound {
+        var soundTracks: [Int] = []
+        if sound || !languages.isEmpty {
             let encoder = try AudioEncoder(settings: AudioEncoder.Settings(codec: .aac, sampleRate: 48000, channelLayout: .stereo))
             let pcm = AudioFormat.linearPCM(sampleRate: 48000, channelLayout: .stereo, layout: .float32)
             for chunk in 0..<10 {
@@ -62,10 +64,18 @@ final class ConformanceMovie: Sendable {
             // With AAC's priming packet, timed before zero, which MP4
             // keeps, in an edit list.
             packets += try encoder.finish()
-            soundTrack = try writer.addTrack(.audio(encoder.format), timescale: 48000)
+            if languages.isEmpty {
+                soundTracks = [try writer.addTrack(.audio(encoder.format), timescale: 48000)]
+            } else {
+                for (index, language) in languages.enumerated() {
+                    soundTracks.append(try writer.addTrack(.audio(encoder.format), timescale: 48000, language: language, isDefault: index == 0))
+                }
+            }
         }
         for sample in samples { try writer.write(sample, to: track) }
-        for packet in packets { try writer.write(packet, to: soundTrack) }
+        for soundTrack in soundTracks {
+            for packet in packets { try writer.write(packet, to: soundTrack) }
+        }
         try writer.finish()
     }
 
