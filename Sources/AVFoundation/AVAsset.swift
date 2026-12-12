@@ -67,11 +67,27 @@ public class AVAsset: NSObject, @unchecked Sendable {
         }.get()
     }
 
+    /// Its tracks, to the player that opened the media and read these of
+    /// it: as already loaded, or from what the player read, so that the
+    /// media isn't opened again for them.
+    package func tracks(asReadBy tracks: [MediaReader.Track], lasting duration: MediaTime) -> [AVAssetTrack] {
+        lock.withLock {
+            if case .success(let contents)? = contents { return contents.tracks }
+            let read = AVAsset.contents(of: tracks, lasting: duration)
+            contents = .success(read)
+            return read.tracks
+        }
+    }
+
     private static func contents(of location: URL) throws -> Contents {
         let reader = try MediaReader(url: location.isFileURL ? location.path : location.absoluteString)
-        let duration: CMTime = reader.duration.isNumeric ? reader.duration : .indefinite
+        return contents(of: reader.tracks, lasting: reader.duration)
+    }
+
+    private static func contents(of read: [MediaReader.Track], lasting: MediaTime) -> Contents {
+        let duration: CMTime = lasting.isNumeric ? lasting : .indefinite
         // Its pictures and sound: other tracks aren't told of.
-        let tracks = reader.tracks.compactMap { track -> AVAssetTrack? in
+        let tracks = read.compactMap { track -> AVAssetTrack? in
             var size = CGSize.zero
             let mediaType: AVMediaType
             switch track.format {
