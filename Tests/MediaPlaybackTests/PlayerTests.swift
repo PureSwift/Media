@@ -67,6 +67,7 @@ final class TestAudioOutput: AudioOutput {
     /// Writes the file to a directory of its own, and plays it with `body`.
     private func withMovie<T>(
         video hasVideo: Bool = true, audio: Bool = true, named name: String = "movie.mkv", keepsPriming: Bool = false,
+        soundTracks: Int = 1, defaultSoundTrack: Int? = nil,
         _ body: (String) throws -> T
     ) throws -> T {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PlayerTests-\(UUID().uuidString)")
@@ -116,10 +117,15 @@ final class TestAudioOutput: AudioOutput {
             // keep: libavformat would move everything later to fit it.
             // An MP4 keeps it, in an edit list, with how long the sound is.
             if !keepsPriming { sound.removeAll { $0.presentationTime < .zero } }
-            audioTrack = try writer.addTrack(.audio(encoder.format), timescale: 48000)
+            audioTrack = try writer.addTrack(.audio(encoder.format), timescale: 48000, isDefault: defaultSoundTrack == 0)
+            for index in 1..<max(soundTracks, 1) {
+                _ = try writer.addTrack(.audio(encoder.format), timescale: 48000, isDefault: defaultSoundTrack == index)
+            }
         }
         for picture in pictures { try writer.write(picture, to: videoTrack) }
-        for packet in sound { try writer.write(packet, to: audioTrack) }
+        for track in audio ? audioTrack..<(audioTrack + max(soundTracks, 1)) : 0..<0 {
+            for packet in sound { try writer.write(packet, to: track) }
+        }
         try writer.finish()
         return try body(path)
     }
@@ -291,6 +297,24 @@ final class TestAudioOutput: AudioOutput {
             // rest of its last packet.
             #expect(given == MediaTime(value: 48000, timescale: 48000))
             #expect(player.currentTime == player.duration)
+        }
+    }
+
+    @Test func playsTheSoundTrackChosen() throws {
+        // Tracks 1, 2 and 3 are sound; the file has the second play.
+        try withMovie(soundTracks: 3, defaultSoundTrack: 1) { path in
+            #expect(try Player(url: path, audioOutput: TestAudioOutput()).audioTrack?.id == 2)
+            let chosen = try Player(url: path, audioOutput: TestAudioOutput(), options: Player.Options(sound: .track(3)))
+            #expect(chosen.audioTrack?.id == 3)
+            // A track that isn't sound plays none.
+            #expect(try Player(url: path, audioOutput: TestAudioOutput(), options: Player.Options(sound: .track(0))).audioTrack == nil)
+
+            let output = TestAudioOutput()
+            let silent = try Player(url: path, audioOutput: output, clock: ManualClock(), options: Player.Options(sound: .none))
+            #expect(silent.audioTrack == nil)
+            silent.play()
+            try silent.update()
+            #expect(output.enqueued.isEmpty)
         }
     }
 
