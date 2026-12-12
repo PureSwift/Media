@@ -515,6 +515,43 @@ import VideoCodec
         player.pause()
     }
 
+    @Test func aDisabledTrackIsntShownOrHeard() async throws {
+        let movie = try Movie(sound: true)
+        let output = HeardOutput()
+        let item = AVPlayerItem(url: movie.url)
+        let player = AVPlayer(playerItem: item, audioOutput: { output })
+        #expect(await eventually { item.status == .readyToPlay && player.surface.hasNewFrame })
+        #expect(await eventually { output.gain == 1 })
+        let pictures = try #require(item.tracks.first { $0.assetTrack?.mediaType == .video })
+        let sound = try #require(item.tracks.first { $0.assetTrack?.mediaType == .audio })
+
+        // Paused, too: a clear pixel in place of its pictures.
+        pictures.isEnabled = false
+        #expect(await eventually { player.surface.pixelSize == CGSize(width: 1, height: 1) })
+        #expect(!player.surface.isOpaque)
+        #expect(output.gain == 1)
+        sound.isEnabled = false
+        #expect(await eventually { output.gain == 0 })
+
+        // And playing, none of its pictures are shown.
+        player.play()
+        #expect(await eventually { player.currentTime().seconds > 0.3 })
+        #expect(player.surface.pixelSize == CGSize(width: 1, height: 1))
+        player.pause()
+
+        pictures.isEnabled = true
+        #expect(await eventually { player.surface.pixelSize == CGSize(width: 64, height: 32) })
+        sound.isEnabled = true
+        #expect(await eventually { output.gain == 1 })
+        // Muted, it stays so with its track enabled.
+        player.isMuted = true
+        #expect(await eventually { output.gain == 0 })
+        sound.isEnabled = false
+        sound.isEnabled = true
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        #expect(output.gain == 0)
+    }
+
     @Test func anItemIsReplaced() async throws {
         let movie = try Movie()
         let player = AVPlayer()
