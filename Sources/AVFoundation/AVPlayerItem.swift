@@ -68,6 +68,15 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
 
     private var steps = 0
 
+    /// Which of its tracks of sound it plays.
+    package enum SoundChoice: Hashable, Sendable {
+        case automatic
+        case track(CMPersistentTrackID)
+        case none
+    }
+
+    private var sound = SoundChoice.automatic
+
     private var forwardEnd = CMTime.invalid
 
     private var reverseEnd = CMTime.invalid
@@ -117,6 +126,48 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
     /// A track of its own was enabled or disabled: its player is told.
     package func tracksChanged() {
         lock.withLock { player }?.itemChangedTracks(self)
+    }
+
+    // MARK: Which sound is played
+
+    /// Which option of each of its asset's groups it plays.
+    public var currentMediaSelection: AVMediaSelection {
+        AVMediaSelection(sound: soundChoice)
+    }
+
+    /// Plays `mediaSelectionOption` of `group`, in place of what it did, or
+    /// none, for nil: another track of sound, or silence. Playing, it goes
+    /// on from where it is.
+    public func select(_ mediaSelectionOption: AVMediaSelectionOption?, in group: AVMediaSelectionGroup) {
+        guard group.options.contains(where: { $0.mediaType == .audio }) else { return }
+        let choice: SoundChoice
+        if let mediaSelectionOption {
+            guard group.options.contains(mediaSelectionOption) else { return }
+            choice = .track(mediaSelectionOption.track.trackID)
+        } else {
+            guard group.allowsEmptySelection else { return }
+            choice = .none
+        }
+        setSound(choice)
+    }
+
+    /// Plays what's played unless another is chosen: the default option.
+    public func selectMediaOptionAutomatically(in group: AVMediaSelectionGroup) {
+        guard group.options.contains(where: { $0.mediaType == .audio }) else { return }
+        setSound(.automatic)
+    }
+
+    /// The session's: which of its tracks of sound to play.
+    package var soundChoice: SoundChoice {
+        lock.withLock { sound }
+    }
+
+    private func setSound(_ choice: SoundChoice) {
+        let isChange = lock.withLock {
+            defer { sound = choice }
+            return sound != choice
+        }
+        if isChange { tracksChanged() }
     }
 
     // MARK: What can be played
