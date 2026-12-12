@@ -2,6 +2,7 @@ import CacaoRender
 import CoreMedia
 import Foundation
 import MediaCore
+import MediaFiles
 import MediaPlayback
 import MediaSDL
 import PixelBuffers
@@ -139,6 +140,14 @@ internal final class PlaybackSession: @unchecked Sendable {
         condition.unlock()
     }
 
+    /// Looks again at what its item wants shown and heard.
+    func wake() {
+        condition.lock()
+        soundChanged = true
+        condition.signal()
+        condition.unlock()
+    }
+
     /// Plays the sound so loud, from 0 to 1, or not at all, muted.
     func setVolume(_ volume: Double, isMuted: Bool) {
         condition.lock()
@@ -248,6 +257,10 @@ internal final class PlaybackSession: @unchecked Sendable {
             player.seek(to: end.isNumeric ? min(start.time, end) : start.time, toleranceBefore: start.toleranceBefore)
         }
         let frameRate = player.videoTrack?.frameRate ?? 0
+        let item = item
+        let tracks = item.asset.tracks(asReadBy: player.tracks, lasting: player.duration).map { track in
+            AVPlayerItemTrack(assetTrack: track) { [weak item] in item?.tracksChanged() }
+        }
         let time = player.currentTime
         item.update { state in
             state.status = .readyToPlay
@@ -255,11 +268,14 @@ internal final class PlaybackSession: @unchecked Sendable {
             state.presentationSize = size
             state.currentTime = time
             state.frameRate = frameRate
+            state.tracks = tracks
         }
         owner?.sessionChanged(self)
         NotificationCenter.default.post(name: AVPlayerItem.timeJumpedNotification, object: item)
 
         var shown: PixelBuffer?
+        // Its pictures' track is disabled, and a clear pixel shown.
+        var hidden = false
         var isPlaying = false
         // The first pass shows the first picture, paused.
         var isSettled = false
@@ -335,7 +351,22 @@ internal final class PlaybackSession: @unchecked Sendable {
             // the sound can't be played at it, the rate stays as it was.
             if player.rate != rate { try? player.setRate(rate) }
             if player.volume != volume { player.volume = volume }
-            if player.isMuted != isMuted { player.isMuted = isMuted }
+            // The tracks it plays, as the item has them enabled: an asset's
+            // track is numbered one more than the file's.
+            func isEnabled(_ played: MediaReader.Track?) -> Bool {
+                guard let played else { return true }
+                return tracks.first { $0.assetTrack?.trackID == CMPersistentTrackID(played.id + 1) }?.isEnabled ?? true
+            }
+            let showsPictures = isEnabled(player.videoTrack)
+            let silenced = isMuted || !isEnabled(player.audioTrack)
+            if player.isMuted != silenced { player.isMuted = silenced }
+            if !standby, !showsPictures, !hidden {
+                withUnsafeBytes(of: UInt32(0)) { surface.publish(pixels: $0, width: 1, height: 1) }
+            }
+            if hidden != !showsPictures {
+                hidden = !showsPictures
+                shown = nil
+            }
 
             // Paused and sought at once, it's paused first: sought while
             // still playing, its time would have moved on from there.
@@ -416,7 +447,7 @@ internal final class PlaybackSession: @unchecked Sendable {
                 NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
                 break
             }
-            if !standby, let picture = player.picture?.image as? PixelBuffer, picture !== shown {
+            if !standby, !hidden, let picture = player.picture?.image as? PixelBuffer, picture !== shown {
                 if publish(picture, with: converter) {
                     shown = picture
                 } else {
