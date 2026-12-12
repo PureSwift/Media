@@ -43,6 +43,7 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
         package var error: Error?
         package var currentTime = CMTime.zero
         package var isHardwareDecoded = false
+        package var tracks: [AVPlayerItemTrack] = []
         /// How many pictures a second it has; zero without video.
         package var frameRate = 0.0
     }
@@ -106,6 +107,16 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
     /// Where playback is.
     public func currentTime() -> CMTime {
         read { $0.currentTime }
+    }
+
+    /// Its asset's tracks, as it plays them: none until it's ready.
+    public var tracks: [AVPlayerItemTrack] {
+        read { $0.tracks }
+    }
+
+    /// A track of its own was enabled or disabled: its player is told.
+    package func tracksChanged() {
+        lock.withLock { player }?.itemChangedTracks(self)
     }
 
     // MARK: What can be played
