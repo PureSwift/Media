@@ -16,7 +16,8 @@ import VideoCodec
 /// each, side by side, in the matrix and range the movie says it's in.
 ///
 /// With sound, where told: a second of a tone as AAC, in stereo, or in
-/// mono.
+/// mono; and where told, a second track of it twice as loud, which the
+/// file doesn't have play.
 final class Movie {
 
     /// A color as video has it: luma, and the two differences from it.
@@ -61,7 +62,7 @@ final class Movie {
     init(
         codec: CodecType = .mpeg4Video, width: Int = 64, height: Int = 32,
         color: ColorInfo = .bt709, stripes: [YUV]? = nil, onlyTheMiddleChanges: Bool = false,
-        sound: Bool = false, mono: Bool = false
+        sound: Bool = false, mono: Bool = false, louderSecondSound: Bool = false
     ) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("AVFoundationTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -100,16 +101,16 @@ final class Movie {
 
         let writer = try MediaWriter(url: url.path)
         let track = try writer.addTrack(.video(encoder.format), timescale: 30)
-        var packets: [SampleBuffer] = []
-        var soundTrack = 0
-        if sound {
+        var sounds: [(track: Int, packets: [SampleBuffer])] = []
+        for louder in sound ? (louderSecondSound ? [false, true] : [false]) : [] {
+            var packets: [SampleBuffer] = []
             let layout: ChannelLayout = mono ? .mono : .stereo
             let encoder = try AudioEncoder(settings: AudioEncoder.Settings(codec: .aac, sampleRate: 48000, channelLayout: layout))
             let pcm = AudioFormat.linearPCM(sampleRate: 48000, channelLayout: layout, layout: .float32)
             for chunk in 0..<10 {
                 var bytes: [UInt8] = []
                 for frame in 0..<4800 {
-                    let value = Float(Movie.loudness * sin(Double(chunk * 4800 + frame) * 0.05))
+                    let value = Float((louder ? 2 : 1) * Movie.loudness * sin(Double(chunk * 4800 + frame) * 0.05))
                     withUnsafeBytes(of: value.bitPattern.littleEndian) {
                         bytes += $0
                         if !mono { bytes += $0 }
@@ -125,10 +126,12 @@ final class Movie {
             // AAC's priming packet is timed before zero, which Matroska
             // can't keep: libavformat would move everything later to fit.
             packets.removeAll { $0.presentationTime < .zero }
-            soundTrack = try writer.addTrack(.audio(encoder.format), timescale: 48000)
+            sounds.append((try writer.addTrack(.audio(encoder.format), timescale: 48000, isDefault: !louder), packets))
         }
         for sample in samples { try writer.write(sample, to: track) }
-        for packet in packets { try writer.write(packet, to: soundTrack) }
+        for (soundTrack, packets) in sounds {
+            for packet in packets { try writer.write(packet, to: soundTrack) }
+        }
         try writer.finish()
     }
 
