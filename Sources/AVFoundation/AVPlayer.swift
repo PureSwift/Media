@@ -274,6 +274,13 @@ public class AVPlayer: NSObject, @unchecked Sendable {
         set { setSound { playMuted = newValue } }
     }
 
+    /// An item of its own had a track enabled or disabled.
+    internal func itemChangedTracks(_ item: AVPlayerItem) {
+        let (session, ahead) = locked { (self.session, prerolled) }
+        session?.wake()
+        ahead?.wake()
+    }
+
     private func setSound(_ change: () -> Void) {
         let (session, ahead, volume, muted) = locked {
             change()
