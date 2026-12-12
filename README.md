@@ -263,6 +263,11 @@ Apple's player's time runs on to it.
 other than by playing: when it's ready, when a seek or a step moves it, and
 when it pauses at its end.
 
+An item's `tracks` are its asset's, once it's ready, each an
+`AVPlayerItemTrack`. Disabling the track of pictures the player shows
+leaves a clear pixel in their place, and the track of sound it plays,
+silence; the item plays on as it did.
+
 `AVQueuePlayer` plays items one after another, and `AVPlayerLooper` one over
 and over in it; an item that can't be played is passed over, its `status`
 failed, and after the last the player still waits to play, so that one put
