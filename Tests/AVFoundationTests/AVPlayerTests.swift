@@ -324,6 +324,8 @@ import VideoCodec
             player.replaceCurrentItem(with: item)
             player.playImmediately(atRate: 2)
             #expect(await eventually { player.rate == 0 && item.currentTime().seconds > 0.9 })
+            // Told from the player's thread, maybe just after its rate reads 0.
+            #expect(await eventually { rateChanges.value == 2 })
             player.replaceCurrentItem(with: nil)
         }
         // The player is gone, and its streams end: each gave what was,
@@ -550,6 +552,39 @@ import VideoCodec
         sound.isEnabled = true
         try? await Task.sleep(nanoseconds: 200_000_000)
         #expect(output.gain == 0)
+    }
+
+    @Test func theSoundChosenIsHeard() async throws {
+        let movie = try Movie(sound: true, louderSecondSound: true)
+        let output = HeardOutput()
+        let item = AVPlayerItem(url: movie.url)
+        let player = AVPlayer(playerItem: item, audioOutput: { output })
+        #expect(await eventually { item.status == .readyToPlay })
+        let group = try #require(try await item.asset.loadMediaSelectionGroup(for: .audible))
+        #expect(group.options.count == 2)
+        #expect(item.currentMediaSelection.selectedMediaOption(in: group) == group.options.first)
+
+        // What the file has play: the quieter.
+        player.play()
+        #expect(await eventually { player.currentTime().seconds > 0.3 })
+        #expect(abs(output.peak - Float(Movie.loudness)) < 0.05, "\(output.peak)")
+
+        // The louder, from where it was.
+        let opens = output.opens
+        let before = player.currentTime().seconds
+        item.select(group.options[1], in: group)
+        #expect(await eventually { output.peak > Float(Movie.loudness) * 1.5 })
+        #expect(output.opens > opens)
+        #expect(player.currentTime().seconds >= before)
+        #expect(player.rate == 1)
+        #expect(item.currentMediaSelection.selectedMediaOption(in: group) == group.options[1])
+
+        // None: it plays on, by the clock, to its end.
+        let given = output.seconds
+        item.select(nil, in: group)
+        #expect(await eventually { player.rate == 0 })
+        #expect(player.currentTime() == item.duration, "\(player.currentTime().seconds) of \(item.duration.seconds)")
+        #expect(output.seconds - given < 0.6, "\(output.seconds - given) seconds more given")
     }
 
     @Test func anItemIsReplaced() async throws {
