@@ -217,11 +217,21 @@ internal final class PlaybackSession: @unchecked Sendable {
         let location = url.isFileURL ? url.path : url.absoluteString
         var decoder = PlaybackSession.videoDecoder
         decoder.exportsDMABuffers = exportsDMABuffers && decoder.hardware != .none
-        let options = Player.Options(videoDecoder: decoder)
+        let options = Player.Options(videoDecoder: decoder, sound: sound)
         if let player = try? Player(url: location, audioOutput: lane, options: options) {
             return player
         }
         return try Player(url: location, options: options)
+    }
+
+    /// The track of sound its item has chosen, as the player's own: an
+    /// asset's track is numbered one more than the file's.
+    private var sound: Player.Sound {
+        switch item.soundChoice {
+        case .automatic: .automatic
+        case .track(let id): .track(Int(id) - 1)
+        case .none: .none
+        }
     }
 
     /// How pictures are decoded: on the GPU, with VA-API, where there's one
@@ -259,7 +269,11 @@ internal final class PlaybackSession: @unchecked Sendable {
         let frameRate = player.videoTrack?.frameRate ?? 0
         let item = item
         let tracks = item.asset.tracks(asReadBy: player.tracks, lasting: player.duration).map { track in
-            AVPlayerItemTrack(assetTrack: track) { [weak item] in item?.tracksChanged() }
+            // Of its sound, the one played; with none, the one that would be.
+            let played = player.audioTrack.map { CMPersistentTrackID($0.id + 1) }
+                ?? item.currentMediaSelection.selectedMediaOption(in: item.asset.audibleGroup ?? AVMediaSelectionGroup(options: []))?.track.trackID
+            let isEnabled = track.mediaType == .audio ? track.trackID == played : track.isEnabled
+            return AVPlayerItemTrack(assetTrack: track, isEnabled: isEnabled) { [weak item] in item?.tracksChanged() }
         }
         let time = player.currentTime
         item.update { state in
@@ -324,14 +338,16 @@ internal final class PlaybackSession: @unchecked Sendable {
                 break
             }
 
-            if !standby, exports, !surface.acceptsPlanarFrames || mustCopy {
-                // The compositor can't show the GPU's buffers: the item is
-                // opened again where it is, its pictures copied into memory.
+            // The compositor can't show the GPU's buffers: the item is
+            // opened again where it is, its pictures copied into memory. So
+            // it is when another track of sound is chosen.
+            let copies = exports && (!surface.acceptsPlanarFrames || mustCopy)
+            if !standby, copies || player.options.sound != sound {
                 let time = player.currentTime
                 // Its stream is opened again: nothing may be queued behind.
                 owner?.sessionReset(self)
                 do {
-                    let reopened = try open(item.asset.location, exportsDMABuffers: false)
+                    let reopened = try open(item.asset.location, exportsDMABuffers: exports && !copies)
                     player.pause()
                     player = reopened
                 } catch {
@@ -340,8 +356,10 @@ internal final class PlaybackSession: @unchecked Sendable {
                     NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
                     break
                 }
-                exports = false
-                mustCopy = false
+                if copies {
+                    exports = false
+                    mustCopy = false
+                }
                 player.seek(to: time)
                 if isPlaying { player.play() }
                 shown = nil
@@ -351,14 +369,14 @@ internal final class PlaybackSession: @unchecked Sendable {
             // the sound can't be played at it, the rate stays as it was.
             if player.rate != rate { try? player.setRate(rate) }
             if player.volume != volume { player.volume = volume }
-            // The tracks it plays, as the item has them enabled: an asset's
-            // track is numbered one more than the file's.
-            func isEnabled(_ played: MediaReader.Track?) -> Bool {
-                guard let played else { return true }
-                return tracks.first { $0.assetTrack?.trackID == CMPersistentTrackID(played.id + 1) }?.isEnabled ?? true
+            // The tracks it plays, unless the item's are disabled: an
+            // asset's track is numbered one more than the file's.
+            func isTurnedOff(_ played: MediaReader.Track?) -> Bool {
+                guard let played else { return false }
+                return tracks.first { $0.assetTrack?.trackID == CMPersistentTrackID(played.id + 1) }?.isTurnedOff ?? false
             }
-            let showsPictures = isEnabled(player.videoTrack)
-            let silenced = isMuted || !isEnabled(player.audioTrack)
+            let showsPictures = !isTurnedOff(player.videoTrack)
+            let silenced = isMuted || isTurnedOff(player.audioTrack)
             if player.isMuted != silenced { player.isMuted = silenced }
             if !standby, !showsPictures, !hidden {
                 withUnsafeBytes(of: UInt32(0)) { surface.publish(pixels: $0, width: 1, height: 1) }
@@ -471,7 +489,7 @@ internal final class PlaybackSession: @unchecked Sendable {
             }
             // Its sound may end just past how long the file says it lasts:
             // its time doesn't, until it's left to run on past its end.
-            let now = pastEnd?.time ?? (player.duration.isNumeric ? min(player.currentTime, player.duration) : player.currentTime)
+            var now = pastEnd?.time ?? (player.duration.isNumeric ? min(player.currentTime, player.duration) : player.currentTime)
             let isHardwareDecoded = player.isHardwareAccelerated
             item.update { state in
                 state.currentTime = now
@@ -483,6 +501,12 @@ internal final class PlaybackSession: @unchecked Sendable {
             let ended = !standby && isPlaying && pastEnd == nil && (player.state == .ended || reachedEndTime)
             lastTime = now
             let backward = player.rate < 0
+            if ended, !backward, !reachedEndTime, player.duration.isNumeric, now != player.duration {
+                // At its end, its time is how long it lasts, as Apple's is,
+                // where its pictures end a little before.
+                now = player.duration
+                item.update { $0.currentTime = now }
+            }
             let atEnd: AtEnd? = ended ? owner?.sessionEnded(self, backward: backward) ?? .pauses : nil
             if atEnd == .advanced {
                 // The player went on to its next item: this one is done.
