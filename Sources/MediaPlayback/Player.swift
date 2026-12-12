@@ -39,10 +39,28 @@ public final class Player {
         /// there is some, and as dma-bufs or in memory.
         public var videoDecoder: VideoDecoder.Options
 
-        public init(audioAhead: MediaTime = MediaTime(value: 1, timescale: 2), videoDecoder: VideoDecoder.Options = VideoDecoder.Options()) {
+        /// Which track of sound it plays.
+        public var sound: Sound
+
+        public init(
+            audioAhead: MediaTime = MediaTime(value: 1, timescale: 2), videoDecoder: VideoDecoder.Options = VideoDecoder.Options(),
+            sound: Sound = .automatic
+        ) {
             self.audioAhead = audioAhead
             self.videoDecoder = videoDecoder
+            self.sound = sound
         }
+    }
+
+    /// Which track of sound is played.
+    public enum Sound: Hashable, Sendable {
+        /// The first the file marks as the one to play by default that can
+        /// be decoded, or failing that, the first that can.
+        case automatic
+        /// The track with this ID, or none, where it can't be decoded.
+        case track(Int)
+        /// None: it plays silent, by the host's clock.
+        case none
     }
 
     public let url: String
@@ -52,15 +70,15 @@ public final class Player {
     /// How long it lasts; invalid when the file doesn't say.
     public let duration: MediaTime
 
-    /// The track whose pictures it shows: the first video track it can
-    /// decode.
     /// All the file's tracks, played or not.
     public var tracks: [MediaReader.Track] { reader.tracks }
 
+    /// The track whose pictures it shows: the first video track it can
+    /// decode.
     public let videoTrack: MediaReader.Track?
 
-    /// The track it plays: the first audio track it can decode, when there's
-    /// an output.
+    /// The track of sound it plays, as the options choose, when there's an
+    /// output.
     public let audioTrack: MediaReader.Track?
 
     /// The PCM it sends to the output.
@@ -189,7 +207,14 @@ public final class Player {
         var audioTrack: MediaReader.Track?
         var audioDecoder: AudioDecoder?
         var audioFormat: AudioFormat?
-        for track in reader.tracks {
+        // The tracks of sound in the order they're tried.
+        let sounds: [MediaReader.Track]
+        switch options.sound {
+        case .automatic: sounds = reader.tracks.filter(\.isDefault) + reader.tracks.filter { !$0.isDefault }
+        case .track(let id): sounds = reader.tracks.filter { $0.id == id }
+        case .none: sounds = []
+        }
+        for track in reader.tracks.filter({ if case .video = $0.format { true } else { false } }) + sounds {
             switch track.format {
             case .video(let format) where videoDecoder == nil:
                 // A track it can't decode is passed over.
