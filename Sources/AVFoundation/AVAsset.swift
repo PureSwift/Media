@@ -15,6 +15,8 @@ public class AVAsset: NSObject, @unchecked Sendable {
     fileprivate struct Contents {
         var duration: CMTime
         var tracks: [AVAssetTrack]
+        /// Its tracks of sound, as a choice of one: nil without any.
+        var audible: AVMediaSelectionGroup?
     }
 
     private let lock = NSLock()
@@ -49,6 +51,21 @@ public class AVAsset: NSObject, @unchecked Sendable {
     /// Its tracks of one kind, in the file's order.
     public func loadTracks(withMediaType mediaType: AVMediaType) async throws -> [AVAssetTrack] {
         try await read().tracks.filter { $0.mediaType == mediaType }
+    }
+
+    /// The choice of its tracks with a characteristic: of its sound, for
+    /// `.audible`, one option a track; nil for others, and without sound.
+    public func loadMediaSelectionGroup(for mediaCharacteristic: AVMediaCharacteristic) async throws -> AVMediaSelectionGroup? {
+        let contents = try await read()
+        return mediaCharacteristic == .audible ? contents.audible : nil
+    }
+
+    /// The choice of its sound, once read: nil before.
+    package var audibleGroup: AVMediaSelectionGroup? {
+        lock.withLock {
+            guard case .success(let contents)? = contents else { return nil }
+            return contents.audible
+        }
     }
 
     /// Opens the media, the first time, off the caller's thread.
@@ -104,10 +121,13 @@ public class AVAsset: NSObject, @unchecked Sendable {
             let lasts = track.duration.isNumeric ? track.duration : duration
             return AVAssetTrack(
                 trackID: CMPersistentTrackID(track.id + 1), mediaType: mediaType, naturalSize: size,
-                nominalFrameRate: Float(track.frameRate), timeRange: CMTimeRange(start: .zero, duration: lasts)
+                nominalFrameRate: Float(track.frameRate), timeRange: CMTimeRange(start: .zero, duration: lasts),
+                languageCode: track.language ?? "und", isEnabled: track.isDefault
             )
         }
-        return Contents(duration: duration, tracks: tracks)
+        let sounds = tracks.filter { $0.mediaType == .audio }
+        let audible = sounds.isEmpty ? nil : AVMediaSelectionGroup(options: sounds.map(AVMediaSelectionOption.init(track:)))
+        return Contents(duration: duration, tracks: tracks, audible: audible)
     }
 }
 
@@ -154,12 +174,24 @@ public final class AVAssetTrack: NSObject, Sendable {
 
     fileprivate let timeRange: CMTimeRange
 
-    fileprivate init(trackID: CMPersistentTrackID, mediaType: AVMediaType, naturalSize: CGSize, nominalFrameRate: Float, timeRange: CMTimeRange) {
+    /// Its language, as an ISO 639-2 code: "und" where the file doesn't say.
+    package let languageCode: String
+
+    /// Whether the file has it play: of several tracks of sound, the one
+    /// played unless another is chosen.
+    package let isEnabled: Bool
+
+    fileprivate init(
+        trackID: CMPersistentTrackID, mediaType: AVMediaType, naturalSize: CGSize, nominalFrameRate: Float, timeRange: CMTimeRange,
+        languageCode: String, isEnabled: Bool
+    ) {
         self.trackID = trackID
         self.mediaType = mediaType
         self.naturalSize = naturalSize
         self.nominalFrameRate = nominalFrameRate
         self.timeRange = timeRange
+        self.languageCode = languageCode
+        self.isEnabled = isEnabled
     }
 
     /// Loads a property: `try await track.load(.naturalSize)`.
@@ -234,5 +266,27 @@ extension AVAsyncProperty where Root == AVAssetTrack, Value == CMTimeRange {
     /// When in the asset it plays.
     public static var timeRange: AVAsyncProperty<AVAssetTrack, CMTimeRange> {
         AVAsyncProperty { track, _ in track.timeRange }
+    }
+}
+
+extension AVAsyncProperty where Root == AVAssetTrack, Value == String? {
+
+    /// Its language, as an ISO 639-2 code: "und" where the file doesn't say.
+    public static var languageCode: AVAsyncProperty<AVAssetTrack, String?> {
+        AVAsyncProperty { track, _ in track.languageCode }
+    }
+
+    /// Its language as a BCP 47 tag, where the file has one apart from
+    /// its code: none read here do.
+    public static var extendedLanguageTag: AVAsyncProperty<AVAssetTrack, String?> {
+        AVAsyncProperty { _, _ in nil }
+    }
+}
+
+extension AVAsyncProperty where Root == AVAssetTrack, Value == Bool {
+
+    /// Whether the file has it play.
+    public static var isEnabled: AVAsyncProperty<AVAssetTrack, Bool> {
+        AVAsyncProperty { track, _ in track.isEnabled }
     }
 }
