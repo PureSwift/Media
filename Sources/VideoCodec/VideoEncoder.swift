@@ -42,6 +42,10 @@ public final class VideoEncoder {
         /// Threads to encode with: 0 lets libavcodec choose.
         public var threadCount: Int
 
+        /// The codec's profile, by the encoder's name for it, such as
+        /// "baseline", "main" or "high" for H.264; nil for its default.
+        public var profile: String?
+
         public init(
             codec: CodecType,
             width: Int,
@@ -52,7 +56,8 @@ public final class VideoEncoder {
             bitRate: Int? = nil,
             keyframeInterval: Int? = nil,
             allowsReordering: Bool = false,
-            threadCount: Int = 0
+            threadCount: Int = 0,
+            profile: String? = nil
         ) {
             self.codec = codec
             self.width = width
@@ -64,6 +69,7 @@ public final class VideoEncoder {
             self.keyframeInterval = keyframeInterval
             self.allowsReordering = allowsReordering
             self.threadCount = threadCount
+            self.profile = profile
         }
     }
 
@@ -99,6 +105,10 @@ public final class VideoEncoder {
         if let interval = settings.keyframeInterval { context.pointee.gop_size = Int32(clamping: interval) }
         if !settings.allowsReordering { context.pointee.max_b_frames = 0 }
         settings.color.apply(to: context)
+        if let profile = settings.profile {
+            // The encoder's own option, where it has one.
+            _ = av_opt_set(context, "profile", profile, AV_OPT_SEARCH_CHILDREN)
+        }
         // Parameter sets in the configuration record, as MP4 keeps them.
         cffmpeg_context_set_global_header(context)
         let opened = avcodec_open2(context, codec, nil)
