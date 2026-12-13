@@ -12,7 +12,7 @@ any platform Swift does.
 | `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
 | `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses. |
-| `CoreMedia`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that play media: `CMTime`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
+| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
 ## MediaCore
 
@@ -184,6 +184,41 @@ let options = Player.Options(videoDecoder: .init(hardware: .vaapi()))
 let player = try Player(url: "movie.mkv", options: options)
 ```
 
+## CoreVideo and CoreMedia
+
+On Linux, sources written against Apple's CoreVideo and CoreMedia compile
+and do as Apple's do: their C functions, with Apple's names, status codes and
+keys, and CoreMedia's Swift methods.
+
+```swift
+import CoreMedia
+
+var picture: CVPixelBuffer?
+CVPixelBufferCreate(nil, 1920, 1080, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &picture)
+let format = try CMVideoFormatDescription(imageBuffer: picture!)
+let sample = try CMSampleBuffer(
+    imageBuffer: picture!, formatDescription: format,
+    sampleTiming: CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30), presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+)
+```
+
+A `CVPixelBuffer` holds a `PixelBuffer`, in the formats both have (BGRA,
+gray, NV12, I420 and P010, in video or full range), its rows a multiple of
+64 bytes as Apple's are; its pixels are reached only while it's locked. A
+`CMBlockBuffer` joins blocks of memory and references to other buffers
+without copying, and a `CMSampleBuffer` holds one, or a picture, with each
+sample's time and size. As Foundation on Linux has no CoreFoundation types
+that Swift's bridge to, `CFDictionary` and the rest are Foundation's
+classes: `NSDictionary`, `NSString` and the like.
+
+Where they differ from Apple's: a planar buffer's `CVPixelBufferGetBytesPerRow`
+and `GetDataSize` are its first plane's and its planes' together, and its
+base address its first plane's; there are no extended pixels; a buffer made
+with `CVPixelBufferCreateWithBytes` can't be planar; the array of a sample
+buffer's attachments that `CMSampleBufferGetSampleAttachmentsArray` gives
+is a copy, so changes go through `sampleAttachments`; and an audio format
+description doesn't keep a channel layout.
+
 ## AVKit
 
 On Linux, sources written against Apple's AVKit compile, and show a player's
@@ -307,7 +342,8 @@ start, where it pauses, or its time runs on with `actionAtItemEnd` of
 `isMuted` are kept from one item to the next.
 
 The `AVFoundationConformanceTests` run the same tests of an asset, an item,
-a player, a queue and a looper, with sound and without, against Apple's AVFoundation on its platforms and against this
+a player, a queue and a looper, with sound and without, and of pixel, block
+and sample buffers and format descriptions, against Apple's AVFoundation on its platforms and against this
 package's on Linux, so that neither says what the other doesn't do. Where
 this package's still differs, the test says so, as a known issue on Linux.
 
