@@ -318,6 +318,60 @@ final class TestAudioOutput: AudioOutput {
         }
     }
 
+    @Test func switchesItsSoundTrackFromWhereItIs() throws {
+        try withMovie(soundTracks: 3, defaultSoundTrack: 1) { path in
+            let output = TestAudioOutput()
+            let clock = ManualClock()
+            let player = try Player(url: path, audioOutput: output, clock: clock)
+            #expect(player.audioTrack?.id == 2)
+            #expect(player.sound == .automatic)
+            player.play()
+            for _ in 0..<20 {
+                try player.update()
+                output.play(Self.seconds(20))
+            }
+            let now = player.currentTime
+            #expect(near(now, 400))
+            let flushes = output.flushes
+
+            // Another: what was queued of the one before is dropped, and
+            // the new one's starts where it was.
+            try player.selectSound(.track(3))
+            #expect(player.sound == .track(3))
+            #expect(player.audioTrack?.id == 3)
+            #expect(output.flushes > flushes)
+            #expect(!output.isPaused)
+            output.enqueued = []
+            try player.update()
+            #expect(near(output.enqueued.first?.presentationTime, 400))
+            #expect(near(player.currentTime, 400))
+            #expect(player.state == .playing)
+
+            // None: it plays on by the clock, to its end.
+            try player.selectSound(.none)
+            #expect(player.audioTrack == nil)
+            #expect(output.isPaused)
+            output.enqueued = []
+            try player.update()
+            #expect(output.enqueued.isEmpty)
+            #expect(near(player.currentTime, 400))
+            clock.now = clock.now + Self.seconds(300)
+            try player.update()
+            #expect(near(player.currentTime, 700))
+            clock.now = clock.now + Self.seconds(400)
+            try player.update()
+            #expect(player.state == .ended)
+
+            // Chosen at its end, it stays ended; then plays from its start.
+            try player.selectSound(.automatic)
+            #expect(player.state == .ended)
+            #expect(player.audioTrack?.id == 2)
+            player.play()
+            #expect(player.state == .playing)
+            #expect(player.currentTime == .zero)
+        }
+    }
+
     @Test func playsToTheEnd() throws {
         try withMovie { path in
             let output = TestAudioOutput()
