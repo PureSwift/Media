@@ -339,15 +339,14 @@ internal final class PlaybackSession: @unchecked Sendable {
             }
 
             // The compositor can't show the GPU's buffers: the item is
-            // opened again where it is, its pictures copied into memory. So
-            // it is when another track of sound is chosen.
+            // opened again where it is, its pictures copied into memory.
             let copies = exports && (!surface.acceptsPlanarFrames || mustCopy)
-            if !standby, copies || player.options.sound != sound {
+            if !standby, copies {
                 let time = player.currentTime
                 // Its stream is opened again: nothing may be queued behind.
                 owner?.sessionReset(self)
                 do {
-                    let reopened = try open(item.asset.location, exportsDMABuffers: exports && !copies)
+                    let reopened = try open(item.asset.location, exportsDMABuffers: false)
                     player.pause()
                     player = reopened
                 } catch {
@@ -356,13 +355,23 @@ internal final class PlaybackSession: @unchecked Sendable {
                     NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
                     break
                 }
-                if copies {
-                    exports = false
-                    mustCopy = false
-                }
+                exports = false
+                mustCopy = false
                 player.seek(to: time)
                 if isPlaying { player.play() }
                 shown = nil
+            }
+
+            // Another track of sound chosen: played from where it is.
+            if !standby, player.sound != sound {
+                do {
+                    try player.selectSound(sound)
+                } catch {
+                    pending.forEach { $0.handler?(false) }
+                    fail(error)
+                    NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+                    break
+                }
             }
 
             // The rate asked for, also of a player just opened again; where
