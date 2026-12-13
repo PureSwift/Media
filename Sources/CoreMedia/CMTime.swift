@@ -1,8 +1,11 @@
 // On Linux, `import CoreMedia` resolves to this module, so sources written
 // against Apple's compile unchanged: its times are MediaCore's. This
 // target exists only on Linux; see the manifest. MediaCore comes with it, as
-// sources that name a `CMTime` in their own declarations need its type.
+// sources that name a `CMTime` in their own declarations need its type, and
+// CoreVideo and CoreAudioTypes, as Apple's brings them.
 
+@_exported import CoreAudioTypes
+@_exported import CoreVideo
 @_exported import MediaCore
 
 /// A time as a whole number of units of `1 / timescale` seconds.
