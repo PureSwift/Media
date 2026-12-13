@@ -1,0 +1,89 @@
+// Apple's media frameworks take and give CoreFoundation's types, and on
+// Apple's platforms `import CoreVideo` brings them in. Linux's Foundation
+// has no CoreFoundation types that Swift's dictionaries and strings convert
+// to, so here they are Foundation's own classes: a `CFDictionary` is an
+// `NSDictionary`, and `[key: value] as CFDictionary` works as it does on
+// Apple's platforms. Sources that import Linux's CoreFoundation module as
+// well will find two of each.
+
+@_exported import Foundation
+
+public typealias CFDictionary = NSDictionary
+
+public typealias CFMutableDictionary = NSMutableDictionary
+
+public typealias CFArray = NSArray
+
+public typealias CFString = NSString
+
+public typealias CFNumber = NSNumber
+
+public typealias CFData = NSData
+
+public typealias CFBoolean = NSNumber
+
+/// Any CoreFoundation object: any class's instance here.
+public typealias CFTypeRef = AnyObject
+
+/// A value a property list holds: a string, a number, data, a date, an
+/// array or a dictionary of them.
+public typealias CFPropertyList = AnyObject
+
+public typealias CFIndex = Int
+
+public typealias CFTypeID = UInt
+
+/// A part of a sequence: where it starts and how long it is.
+public struct CFRange: Hashable, Sendable {
+
+    public var location: CFIndex
+
+    public var length: CFIndex
+
+    public init() {
+        self.init(location: 0, length: 0)
+    }
+
+    public init(location: CFIndex, length: CFIndex) {
+        self.location = location
+        self.length = length
+    }
+}
+
+public func CFRangeMake(_ location: CFIndex, _ length: CFIndex) -> CFRange {
+    CFRange(location: location, length: length)
+}
+
+/// Where memory comes from. There is one, the system's: `nil`, as Apple's
+/// `kCFAllocatorDefault` is. `kCFAllocatorNull` is the other this package
+/// knows: memory that is not to be freed.
+public final class CFAllocator: Sendable {
+
+    fileprivate init() {}
+}
+
+/// The system's allocator.
+public let kCFAllocatorDefault: CFAllocator? = nil
+
+/// The system's allocator.
+public let kCFAllocatorSystemDefault: CFAllocator? = nil
+
+/// Memory that someone else frees: given to a buffer with it, the buffer
+/// never frees it.
+public let kCFAllocatorNull: CFAllocator = CFAllocator()
+
+public let kCFBooleanTrue: CFBoolean = true as NSNumber
+
+public let kCFBooleanFalse: CFBoolean = false as NSNumber
+
+// MARK: - MacTypes
+
+/// A four-character code, its first character in its highest byte.
+public typealias FourCharCode = UInt32
+
+public typealias OSType = FourCharCode
+
+/// A result: 0 for success, else a negative code for what went wrong.
+public typealias OSStatus = Int32
+
+public let noErr: OSStatus = 0
