@@ -27,8 +27,13 @@ if(MEDIA_BUILD_SDL)
 
   # Apple's media frameworks, over the libraries above and Cacao.
   if(MEDIA_BUILD_AVFOUNDATION)
+    media_add_library(CoreAudioTypes)
+
+    media_add_library(CoreVideo)
+    target_link_libraries(CoreVideo PUBLIC MediaCore PixelBuffers)
+
     media_add_library(CoreMedia)
-    target_link_libraries(CoreMedia PUBLIC MediaCore)
+    target_link_libraries(CoreMedia PUBLIC MediaCore PixelBuffers CoreAudioTypes CoreVideo)
 
     media_add_library(AVFoundation)
     target_link_libraries(AVFoundation PUBLIC
