@@ -36,10 +36,22 @@ public final class VideoDecoder {
         /// without copying, or are copied into memory.
         public var exportsDMABuffers: Bool
 
-        public init(threadCount: Int = 0, hardware: Hardware = .none, exportsDMABuffers: Bool = false) {
+        /// Whether threads may decode several pictures at once, which holds
+        /// each picture back a sample a thread; otherwise they share each
+        /// picture's slices, and a picture comes with its own sample when
+        /// the stream doesn't reorder them.
+        public var decodesPicturesInParallel: Bool
+
+        public init(
+            threadCount: Int = 0,
+            hardware: Hardware = .none,
+            exportsDMABuffers: Bool = false,
+            decodesPicturesInParallel: Bool = true
+        ) {
             self.threadCount = threadCount
             self.hardware = hardware
             self.exportsDMABuffers = exportsDMABuffers
+            self.decodesPicturesInParallel = decodesPicturesInParallel
         }
     }
 
@@ -58,6 +70,13 @@ public final class VideoDecoder {
 
     /// The video it decodes.
     public let format: VideoFormat
+
+    /// How many pictures the decoder holds back to give them in
+    /// presentation order, as the stream says: 0 for one that doesn't
+    /// reorder them, and before the first sample.
+    public var reorderDepth: Int {
+        Int(context?.pointee.has_b_frames ?? 0)
+    }
 
     public let options: Options
 
@@ -120,6 +139,7 @@ public final class VideoDecoder {
         context.pointee.width = Int32(clamping: format.width)
         context.pointee.height = Int32(clamping: format.height)
         context.pointee.thread_count = Int32(clamping: options.threadCount)
+        if !options.decodesPicturesInParallel { context.pointee.thread_type = FF_THREAD_SLICE }
         context.pointee.pkt_timebase = AVRational(num: 1, den: timescale)
         if case .vaapi(let device) = options.hardware, cffmpeg_codec_has_vaapi(codec) != 0 {
             var hardware: UnsafeMutablePointer<AVBufferRef>?
