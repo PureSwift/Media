@@ -77,12 +77,15 @@ public final class Player {
     /// decode.
     public let videoTrack: MediaReader.Track?
 
-    /// The track of sound it plays, as the options choose, when there's an
-    /// output.
-    public let audioTrack: MediaReader.Track?
+    /// The track of sound it plays, as chosen, when there's an output.
+    public private(set) var audioTrack: MediaReader.Track?
 
     /// The PCM it sends to the output.
-    public let audioFormat: AudioFormat?
+    public private(set) var audioFormat: AudioFormat?
+
+    /// Which track of sound is chosen: as the options say, until another
+    /// is.
+    public private(set) var sound: Sound
 
     public private(set) var state: State = .paused
 
@@ -99,9 +102,13 @@ public final class Player {
 
     private let videoDecoder: VideoDecoder?
 
-    private let audioDecoder: AudioDecoder?
+    private var audioDecoder: AudioDecoder?
 
-    private let output: AudioOutput?
+    /// Where its sound goes, while it plays any.
+    private var output: AudioOutput?
+
+    /// What it was given to play its sound to.
+    private let givenOutput: AudioOutput?
 
     private let clock: HostClock
 
@@ -204,32 +211,13 @@ public final class Player {
         let reader = try MediaReader(url: url)
         var videoTrack: MediaReader.Track?
         var videoDecoder: VideoDecoder?
-        var audioTrack: MediaReader.Track?
-        var audioDecoder: AudioDecoder?
-        var audioFormat: AudioFormat?
-        // The tracks of sound in the order they're tried.
-        let sounds: [MediaReader.Track]
-        switch options.sound {
-        case .automatic: sounds = reader.tracks.filter(\.isDefault) + reader.tracks.filter { !$0.isDefault }
-        case .track(let id): sounds = reader.tracks.filter { $0.id == id }
-        case .none: sounds = []
+        for track in reader.tracks {
+            guard case .video(let format) = track.format, videoDecoder == nil else { continue }
+            // A track it can't decode is passed over.
+            guard let decoder = try? VideoDecoder(format: format, options: options.videoDecoder) else { continue }
+            (videoTrack, videoDecoder) = (track, decoder)
         }
-        for track in reader.tracks.filter({ if case .video = $0.format { true } else { false } }) + sounds {
-            switch track.format {
-            case .video(let format) where videoDecoder == nil:
-                // A track it can't decode is passed over.
-                guard let decoder = try? VideoDecoder(format: format, options: options.videoDecoder) else { continue }
-                (videoTrack, videoDecoder) = (track, decoder)
-            case .audio(let format) where audioDecoder == nil && audioOutput != nil:
-                let pcm = AudioFormat.linearPCM(sampleRate: format.sampleRate, channelLayout: .standard(channelCount: format.channelCount),
-                                                layout: .float32)
-                let options = AudioDecoder.Options(layout: .float32, sampleRate: pcm.sampleRate, channelLayout: pcm.channelLayout)
-                guard let decoder = try? AudioDecoder(format: format, options: options) else { continue }
-                (audioTrack, audioDecoder, audioFormat) = (track, decoder, pcm)
-            default:
-                continue
-            }
-        }
+        let (audioTrack, audioDecoder, audioFormat) = audioOutput == nil ? (nil, nil, nil) : Player.decoder(for: options.sound, of: reader.tracks)
         try reader.select(tracks: Set([videoTrack?.id, audioTrack?.id].compactMap { $0 }))
         if let audioFormat, let audioOutput {
             try audioOutput.open(audioFormat)
@@ -246,10 +234,61 @@ public final class Player {
         self.audioDecoder = audioDecoder
         self.audioFormat = audioFormat
         self.output = audioDecoder != nil ? audioOutput : nil
+        self.givenOutput = audioOutput
+        self.sound = options.sound
         self.clock = clock
         self.audioEnd = .zero
         self.followsAudio = audioDecoder != nil
         self.soundEnd = audioDecoder != nil ? audioTrack.flatMap { $0.duration.isNumeric ? $0.duration : nil } : nil
+    }
+
+    /// The track of sound chosen, and how it's decoded: the first of those
+    /// tried that can be.
+    private static func decoder(for sound: Sound, of tracks: [MediaReader.Track]) -> (MediaReader.Track?, AudioDecoder?, AudioFormat?) {
+        let tried: [MediaReader.Track]
+        switch sound {
+        case .automatic: tried = tracks.filter(\.isDefault) + tracks.filter { !$0.isDefault }
+        case .track(let id): tried = tracks.filter { $0.id == id }
+        case .none: tried = []
+        }
+        for track in tried {
+            guard case .audio(let format) = track.format else { continue }
+            let pcm = AudioFormat.linearPCM(sampleRate: format.sampleRate, channelLayout: .standard(channelCount: format.channelCount),
+                                            layout: .float32)
+            let options = AudioDecoder.Options(layout: .float32, sampleRate: pcm.sampleRate, channelLayout: pcm.channelLayout)
+            guard let decoder = try? AudioDecoder(format: format, options: options) else { continue }
+            return (track, decoder, pcm)
+        }
+        return (nil, nil, nil)
+    }
+
+    /// Plays another track of sound, or none, from where it is, without
+    /// opening the file again: what was queued of the one before is
+    /// dropped, and the pictures go on from where they are.
+    public func selectSound(_ sound: Sound) throws {
+        guard sound != self.sound else { return }
+        let now = currentTime
+        let (track, decoder, format) = givenOutput == nil ? (nil, nil, nil) : Player.decoder(for: sound, of: reader.tracks)
+        output?.flush()
+        output?.isPaused = true
+        if let format, let givenOutput {
+            try givenOutput.open(format)
+            givenOutput.gain = isMuted ? 0 : storedVolume
+            givenOutput.isPaused = state != .playing
+        }
+        try reader.select(tracks: Set([videoTrack?.id, track?.id].compactMap { $0 }))
+        self.sound = sound
+        (audioTrack, audioDecoder, audioFormat) = (track, decoder, format)
+        output = decoder != nil ? givenOutput : nil
+        soundEnd = decoder != nil ? track.flatMap { $0.duration.isNumeric ? $0.duration : nil } : nil
+        // Read again from where it is: the sound, and the pictures with it.
+        let ended = state == .ended
+        let backward = rate < 0
+        seek(to: now)
+        if ended {
+            state = .ended
+            endedBackward = backward
+        }
     }
 
     /// Where playback is: the sound's played, or the host clock's time
