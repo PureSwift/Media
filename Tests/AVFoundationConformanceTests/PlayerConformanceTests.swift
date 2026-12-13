@@ -126,12 +126,15 @@ import Testing
         player.defaultRate = 2
         #expect(player.defaultRate == 2)
         #expect(player.rate == 0)
-        let start = Date()
         player.play()
         #expect(player.rate == 2)
+        // Timed from when it starts to move, which may be a while after
+        // it's told to.
+        #expect(await eventually(within: 3) { player.currentTime().seconds > 0.05 })
+        let start = Date(timeIntervalSinceNow: -player.currentTime().seconds / 2)
         #expect(await eventually { player.rate == 0 })
         let took = Date().timeIntervalSince(start)
-        #expect(took > 0.25 && took < 0.8)
+        #expect(took > 0.25 && took < 0.8, "\(took) seconds")
 
         #expect(await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero))
         player.playImmediately(atRate: 1.5)
