@@ -12,7 +12,7 @@ any platform Swift does.
 | `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
 | `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses. |
-| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
+| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
 ## MediaCore
 
@@ -219,6 +219,43 @@ buffer's attachments that `CMSampleBufferGetSampleAttachmentsArray` gives
 is a copy, so changes go through `sampleAttachments`; and an audio format
 description doesn't keep a channel layout.
 
+## VideoToolbox
+
+On Linux, a `VTDecompressionSession` decodes a track's sample buffers on
+`VideoDecoder`, for any codec it decodes, configured by the description's
+`avcC`, `hvcC`, `av1C` or `vpcC`:
+
+```swift
+import VideoToolbox
+
+var session: VTDecompressionSession?
+VTDecompressionSessionCreate(
+    allocator: nil, formatDescription: description, decoderSpecification: nil,
+    imageBufferAttributes: [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA] as CFDictionary,
+    outputCallback: nil, decompressionSessionOut: &session
+)
+VTDecompressionSessionDecodeFrame(session!, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { status, flags, image, time, duration in
+    // A BGRA picture, with its sample's time.
+}
+```
+
+Each picture comes in a pixel buffer from the session's pool: bi-planar
+4:2:0 in the stream's range by default, as Apple's H.264 and HEVC decoders
+give, or the format and size the attributes ask for, with the stream's
+color attached. As with Apple's, the session's properties include
+`RealTime`, `ThreadCount` and its `PixelBufferPool`, and a decoder
+specification that enables hardware decodes with VA-API.
+
+Where it differs from Apple's: Apple's gives each picture before
+`DecodeFrame` returns, in decode order, but libavcodec holds back the
+pictures of a stream that reorders them, as many as the stream says, and
+gives them in presentation order, the last when the session finishes its
+delayed frames, after which its next picture must be a keyframe. A sample
+that gives no picture is called back with Apple's code for bad data once a
+later picture, or the end, shows that it gave none. MPEG-4 Part 2, whose
+configuration Apple's descriptions keep in an `esds`, isn't decoded, and
+`VTIsHardwareDecodeSupported` is false.
+
 ## AVKit
 
 On Linux, sources written against Apple's AVKit compile, and show a player's
@@ -342,8 +379,8 @@ start, where it pauses, or its time runs on with `actionAtItemEnd` of
 `isMuted` are kept from one item to the next.
 
 The `AVFoundationConformanceTests` run the same tests of an asset, an item,
-a player, a queue and a looper, with sound and without, and of pixel, block
-and sample buffers and format descriptions, against Apple's AVFoundation on its platforms and against this
+a player, a queue and a looper, with sound and without, of pixel, block
+and sample buffers and format descriptions, and of decompression sessions, against Apple's AVFoundation on its platforms and against this
 package's on Linux, so that neither says what the other doesn't do. Where
 this package's still differs, the test says so, as a known issue on Linux.
 
