@@ -12,7 +12,7 @@ any platform Swift does.
 | `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
 | `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses. |
-| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
+| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession` and `VTCompressionSession`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
 ## MediaCore
 
@@ -255,6 +255,44 @@ that gives no picture is called back with Apple's code for bad data once a
 later picture, or the end, shows that it gave none. MPEG-4 Part 2, whose
 configuration Apple's descriptions keep in an `esds`, isn't decoded, and
 `VTIsHardwareDecodeSupported` is false.
+
+A `VTCompressionSession` encodes pixel buffers to H.264 on `VideoEncoder`
+with libx264, as Apple's software encoder gives them:
+
+```swift
+var session: VTCompressionSession?
+VTCompressionSessionCreate(
+    allocator: nil, width: 1280, height: 720, codecType: kCMVideoCodecType_H264, encoderSpecification: nil,
+    imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil,
+    compressionSessionOut: &session
+)
+VTSessionSetProperty(session!, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: 60))
+VTCompressionSessionEncodeFrame(
+    session!, imageBuffer: pixelBuffer, presentationTimeStamp: time, duration: .invalid,
+    frameProperties: nil, infoFlagsOut: nil
+) { status, flags, sample in
+    // An H.264 sample, in decode order.
+}
+VTCompressionSessionCompleteFrames(session!, untilPresentationTimeStamp: .invalid)
+```
+
+Samples come asynchronously, in decode order, as NAL units each after its
+length, described by an `avcC`, with each picture's time and duration and
+the decode time Apple gives, and marked as Apple marks them: keyframes as
+depending on no other picture, other pictures as not sync samples, and
+pictures no other is predicted from as such. Pictures of any format or
+size are converted to the session's; its pool gives bi-planar 4:2:0. Its
+properties include `AllowFrameReordering`, `AllowTemporalCompression`,
+`MaxKeyFrameInterval`, `AverageBitRate`, `ProfileLevel` (Baseline, Main or
+High), the color ones and `NumberOfPendingFrames`, and a frame's
+`ForceKeyFrame` option.
+
+Where it differs from Apple's: it encodes H.264 only, other codecs giving
+`kVTCouldNotFindVideoEncoderErr`; properties take effect from the start of
+the next stream, its first picture or the first after `CompleteFrames`,
+which gives every sample held back whatever the time it's given, and after
+which the next picture is a keyframe; and it encodes in software only, so
+`UsingHardwareAcceleratedVideoEncoder` isn't a property.
 
 ## AVKit
 
