@@ -583,7 +583,7 @@ private func attachColor(_ color: ColorInfo, to buffer: CVBuffer, isYUV: Bool) {
 }
 
 /// A number from a dictionary's value.
-private func integer(_ value: Any?) -> Int? {
+func integer(_ value: Any?) -> Int? {
     switch value {
     case let number as NSNumber: number.intValue
     case let number as Int: number
@@ -595,7 +595,7 @@ private func integer(_ value: Any?) -> Int? {
 }
 
 /// A boolean from a dictionary's value.
-private func boolean(_ value: Any?) -> Bool? {
+func boolean(_ value: Any?) -> Bool? {
     switch value {
     case let flag as Bool: flag
     case let number as NSNumber: number.boolValue
