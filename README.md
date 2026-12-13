@@ -271,8 +271,9 @@ silence; the item plays on as it did.
 Of several tracks of sound, the asset's `loadMediaSelectionGroup(for:
 .audible)` gives one option a track, by language, and the item's
 `select(_:in:)` chooses which is played, or none; playing, it goes on from
-where it is. `Player` takes the same choice in its options: the track the
-file has play, another, or none.
+where it is, without opening the media again. `Player` takes the same
+choice in its options, and `selectSound(_:)` changes it: the track the file
+has play, another, or none.
 
 `AVQueuePlayer` plays items one after another, and `AVPlayerLooper` one over
 and over in it; an item that can't be played is passed over, its `status`
