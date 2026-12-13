@@ -37,6 +37,7 @@ public final class PixelConverter {
         var range: ColorRange
         var outputWidth: Int
         var outputHeight: Int
+        var outputRange: ColorRange
     }
 
     /// A converter to `format`, at `width` by `height`, or each picture's
@@ -94,7 +95,8 @@ public final class PixelConverter {
         let matrix = picture.color.matrix == .unspecified
             ? (picture.height >= 720 ? MatrixCoefficients.bt709 : .smpte170M) : picture.color.matrix
         let key = Key(width: picture.width, height: picture.height, format: picture.format, matrix: matrix,
-                      range: picture.color.range, outputWidth: output.width, outputHeight: output.height)
+                      range: picture.color.range, outputWidth: output.width, outputHeight: output.height,
+                      outputRange: format.isYUV ? output.color.range : .full)
         if let context, key == self.key { return context }
         guard let made = cffmpeg_sws_cached_context(
             context, Int32(picture.width), Int32(picture.height), sourceFormat,
@@ -109,10 +111,11 @@ public final class PixelConverter {
         case .smpte170M, .bt470BG: SWS_CS_ITU601
         default: SWS_CS_DEFAULT
         }
-        // YUV in to RGB out: the picture's matrix and range, full-range RGB.
+        // YUV in to RGB out: the picture's matrix and range, full-range RGB;
+        // to YUV, the output's range.
         let coefficients = sws_getCoefficients(space)
         cffmpeg_sws_set_colorspace(made, coefficients, picture.color.range == .full ? 1 : 0,
-                                   coefficients, format.isYUV ? (picture.color.range == .full ? 1 : 0) : 1)
+                                   coefficients, key.outputRange == .full ? 1 : 0)
         self.key = key
         return made
     }
