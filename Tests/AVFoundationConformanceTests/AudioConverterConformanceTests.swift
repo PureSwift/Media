@@ -547,4 +547,48 @@ import Testing
         #expect(info(decoder, kAudioConverterPrimeInfo) == (noErr, 8, true))
         #expect(info(decoder, kAudioConverterDecompressionMagicCookie).0 == OSStatus(kAudioConverterErr_PropertyNotSupported))
     }
+
+    /// Without priming, it gives what's asked as its input comes, late by
+    /// its filter's delay, which its end makes up for.
+    @Test func itStartsAtOnceWithoutPriming() throws {
+        let converter = try make(Self.pcm(22050, 1, float: true, bits: 32), Self.pcm(44100, 1, float: true, bits: 32))
+        defer { AudioConverterDispose(converter) }
+        var method = kConverterPrimeMethod_None
+        #expect(AudioConverterSetProperty(converter, kAudioConverterPrimeMethod, 4, &method) == noErr)
+        final class Click {
+            var asks: [UInt32] = []
+            var given = 0
+            let samples = UnsafeMutablePointer<Float>.allocate(capacity: 1000)
+            deinit { samples.deallocate() }
+        }
+        let click = Click()
+        click.samples.initialize(repeating: 0, count: 1000)
+        click.samples[200] = 1
+        var output: [Float] = []
+        var storage = [Float](repeating: 0, count: 4096)
+        for frames: UInt32 in [64, 100, 256, 4096] {
+            var count = frames
+            let status = storage.withUnsafeMutableBytes { bytes in
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: frames * 4, mData: bytes.baseAddress))
+                return AudioConverterFillComplexBuffer(converter, { _, packets, data, _, userData in
+                    let click = Unmanaged<Click>.fromOpaque(userData!).takeUnretainedValue()
+                    click.asks.append(packets.pointee)
+                    let count = min(Int(packets.pointee), 1000 - click.given)
+                    data.pointee.mBuffers.mData = UnsafeMutableRawPointer(click.samples + click.given)
+                    data.pointee.mBuffers.mDataByteSize = UInt32(count * 4)
+                    packets.pointee = UInt32(count)
+                    click.given += count
+                    return noErr
+                }, Unmanaged.passUnretained(click).toOpaque(), &count, &list, nil)
+            }
+            #expect(status == noErr)
+            if frames < 4096 { #expect(count == frames) }
+            output += storage.prefix(Int(count))
+        }
+        #expect(click.asks.prefix(3) == [32, 50, 128])
+        // The input's 1000 frames, and the filter's 16 either side.
+        #expect(output.count == 2064)
+        let peak = output.indices.max { abs(output[$0]) < abs(output[$1]) }
+        #expect(peak == (200 + 16) * 2)
+    }
 }
