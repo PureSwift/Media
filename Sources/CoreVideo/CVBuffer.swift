@@ -220,3 +220,8 @@ public nonisolated(unsafe) let kCVImageBufferPixelAspectRatioHorizontalSpacingKe
 public nonisolated(unsafe) let kCVImageBufferPixelAspectRatioVerticalSpacingKey: CFString = "VerticalSpacing"
 public nonisolated(unsafe) let kCVImageBufferChromaLocationTopFieldKey: CFString = "CVImageBufferChromaLocationTopField"
 public nonisolated(unsafe) let kCVImageBufferCleanApertureKey: CFString = "CVCleanAperture"
+public nonisolated(unsafe) let kCVImageBufferCleanApertureWidthKey: CFString = "Width"
+public nonisolated(unsafe) let kCVImageBufferCleanApertureHeightKey: CFString = "Height"
+public nonisolated(unsafe) let kCVImageBufferCleanApertureHorizontalOffsetKey: CFString = "HorizontalOffset"
+public nonisolated(unsafe) let kCVImageBufferCleanApertureVerticalOffsetKey: CFString = "VerticalOffset"
+public nonisolated(unsafe) let kCVImageBufferAlphaChannelIsOpaque: CFString = "AlphaChannelIsOpaque"
