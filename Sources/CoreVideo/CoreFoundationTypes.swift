@@ -37,6 +37,44 @@ public typealias CFIndex = Int
 
 public typealias CFTypeID = UInt
 
+/// A thread's loop of events, where callbacks can be sent: Foundation's
+/// `RunLoop` here.
+public typealias CFRunLoop = RunLoop
+
+/// Which of a run loop's sources it runs.
+public struct CFRunLoopMode: RawRepresentable, Hashable, @unchecked Sendable {
+
+    public var rawValue: CFString
+
+    public init(rawValue: CFString) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: CFString) {
+        self.init(rawValue: rawValue)
+    }
+
+    public static let defaultMode: CFRunLoopMode! = CFRunLoopMode(RunLoop.Mode.default.rawValue as NSString)
+
+    /// The modes a loop marks as common: the default, and others an app adds.
+    public static let commonModes: CFRunLoopMode! = CFRunLoopMode(RunLoop.Mode.common.rawValue as NSString)
+
+    /// The mode as Foundation's run loops name it.
+    public var runLoopMode: RunLoop.Mode {
+        RunLoop.Mode(rawValue as String)
+    }
+}
+
+/// The current thread's run loop.
+public func CFRunLoopGetCurrent() -> CFRunLoop! {
+    RunLoop.current
+}
+
+/// The main thread's run loop.
+public func CFRunLoopGetMain() -> CFRunLoop! {
+    RunLoop.main
+}
+
 /// A part of a sequence: where it starts and how long it is.
 public struct CFRange: Hashable, Sendable {
 
