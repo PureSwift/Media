@@ -76,8 +76,12 @@ import Testing
         let luma = try #require(CVPixelBufferGetBaseAddressOfPlane(buffer, 0))
         let chroma = try #require(CVPixelBufferGetBaseAddressOfPlane(buffer, 1))
         #expect(chroma - luma >= 128 * 51)
-        #expect(UnsafeRawBufferPointer(start: luma, count: 128 * 51).allSatisfy { $0 == 0 })
-        #expect(UnsafeRawBufferPointer(start: chroma, count: 128 * 26).allSatisfy { $0 == 0 })
+        // Not cleared on Apple's, as with single planes: only that each
+        // plane's pixels are there to write and read.
+        luma.storeBytes(of: 0x5A, toByteOffset: 128 * 51 - 1, as: UInt8.self)
+        chroma.storeBytes(of: 0xA5, toByteOffset: 128 * 26 - 1, as: UInt8.self)
+        #expect(luma.load(fromByteOffset: 128 * 51 - 1, as: UInt8.self) == 0x5A)
+        #expect(chroma.load(fromByteOffset: 128 * 26 - 1, as: UInt8.self) == 0xA5)
     }
 
     @Test func itHoldsPlanarAndTenBitYUV() throws {
