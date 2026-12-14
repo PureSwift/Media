@@ -105,7 +105,7 @@ let package = Package(
 // MARK: - Apple's media frameworks
 
 // On Linux, `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`,
-// `AVFoundation` and `AVKit` modules decode and play media with
+// `AudioToolbox`, `AVFoundation` and `AVKit` modules decode and play media with
 // this package, shown by PureSwift/Cacao's SwiftUI, so sources that import
 // them compile. On Apple's platforms they would clash with Apple's. Cacao
 // needs Swift 6.4.
@@ -121,11 +121,12 @@ var appleProducts: [Product] {
         .library(name: "CoreVideo", targets: ["CoreVideo"]),
         .library(name: "CoreMedia", targets: ["CoreMedia"]),
         .library(name: "VideoToolbox", targets: ["VideoToolbox"]),
+        .library(name: "AudioToolbox", targets: ["AudioToolbox"]),
         .library(name: "AVFoundation", targets: ["AVFoundation"]),
         .library(name: "AVKit", targets: ["AVKit"]),
     ]
 }
-var conformanceDependencies: [Target.Dependency] { ["CoreAudioTypes", "CoreVideo", "CoreMedia", "VideoToolbox", "AVFoundation"] }
+var conformanceDependencies: [Target.Dependency] { ["CoreAudioTypes", "CoreVideo", "CoreMedia", "VideoToolbox", "AudioToolbox", "AVFoundation"] }
 var appleTargets: [Target] {
     [
         // `AudioStreamBasicDescription` and the constants that describe
@@ -139,6 +140,8 @@ var appleTargets: [Target] {
         .target(name: "CoreMedia", dependencies: ["MediaCore", "PixelBuffers", "CoreAudioTypes", "CoreVideo"]),
         // `VTDecompressionSession`, over VideoCodec.
         .target(name: "VideoToolbox", dependencies: ["MediaCore", "PixelBuffers", "VideoCodec", "CoreVideo", "CoreMedia"]),
+        // `AudioConverter`, over AudioCodec.
+        .target(name: "AudioToolbox", dependencies: ["MediaCore", "AudioCodec", "CoreAudioTypes", "CoreVideo"]),
         // `AVPlayer`, which decodes on a thread of its own and publishes
         // pictures to one of Cacao's external surfaces.
         .target(
