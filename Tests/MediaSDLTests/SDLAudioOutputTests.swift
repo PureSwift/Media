@@ -79,6 +79,28 @@ import Testing
         #expect(output.queuedDuration.seconds == held)
     }
 
+    /// The device has one rate, so SDL changes that of one of the two.
+    @Test func playsOutAtAnyRate() throws {
+        let outputs = try [44100, 48000].map { rate in
+            let output = try SDLAudioOutput()
+            let format = AudioFormat.linearPCM(sampleRate: Double(rate), channelLayout: .stereo, layout: .float32)
+            try output.open(format)
+            try output.enqueue(SampleBuffer(
+                content: .data(BlockBuffer(bytes: [UInt8](repeating: 0, count: rate / 10 * 8))), format: .audio(format),
+                timing: SampleTiming(presentationTime: .zero, duration: MediaTime(value: Int64(rate / 10), timescale: Int32(rate))),
+                sampleCount: rate / 10, flags: .sync
+            ))
+            #expect(output.queuedDuration == MediaTime(value: Int64(rate / 10), timescale: Int32(rate)))
+            return output
+        }
+        for output in outputs { output.isPaused = false }
+        let started = Date()
+        while outputs.contains(where: { $0.queuedDuration > .zero }), Date().timeIntervalSince(started) < 3 {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        #expect(outputs.allSatisfy { $0.queuedDuration == .zero })
+    }
+
     @Test func refusesWhatSDLCantPlay() throws {
         let output = try SDLAudioOutput()
         #expect(throws: SDLAudioOutput.Error.notOpen) { try output.enqueue(silence(0.1)) }
