@@ -52,5 +52,8 @@ jobs:
         run: swift build --build-tests
       - name: Test
         # Without a GPU: the hardware decoding tests check the fall back
-        # to software, and SDL's sound goes to its dummy driver.
+        # to software, and SDL's sound goes to its dummy driver, named here
+        # as SDL takes it once, from whichever test starts its audio first.
+        env:
+          SDL_AUDIO_DRIVER: dummy
         run: swift test
