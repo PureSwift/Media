@@ -165,7 +165,8 @@ import Testing
         #expect(await eventually(within: 3) { player.currentItem === second })
         let took = Date().timeIntervalSince(start)
         #expect(took < 0.9, "\(took) seconds")
-        #expect(ended.value == 1)
+        // Told of just after the player goes on.
+        #expect(await eventually { ended.value == 1 })
         #expect(player.rate == 1)
         #expect(await eventually(within: 3) { second.currentTime().seconds > 0.1 })
         player.pause()
