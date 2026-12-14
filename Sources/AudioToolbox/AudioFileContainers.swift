@@ -464,6 +464,8 @@ enum CAFFile {
             let chunk = storage.read(at: offset, count: 12)
             guard let type = chunk.big(UInt32.self, at: 0), var length = chunk.big(Int64.self, at: 4) else { break }
             if length < 0 { length = size - offset - 12 }
+            // A chunk of a corrupt file may say it's of any size.
+            length = min(length, Int64.max / 2)
             switch type {
             case fourCharacterCode("desc"):
                 let desc = storage.read(at: offset + 12, count: 32)
@@ -475,7 +477,7 @@ enum CAFFile {
                     let caf = flags
                     flags = (caf & floatFlag != 0 ? kAudioFormatFlagIsFloat : kAudioFormatFlagIsSignedInteger)
                         | (caf & littleEndianFlag != 0 ? 0 : kAudioFormatFlagIsBigEndian)
-                    if channels > 0, bits == bpp / channels * 8 { flags |= kAudioFormatFlagIsPacked } else { flags |= kAudioFormatFlagIsAlignedHigh }
+                    if channels > 0, UInt64(bits) == UInt64(bpp / channels) * 8 { flags |= kAudioFormatFlagIsPacked } else { flags |= kAudioFormatFlagIsAlignedHigh }
                     if bits <= 8, caf & floatFlag == 0 { flags |= kAudioFormatFlagIsSignedInteger }
                 }
                 layout = AudioFileLayout(format: AudioStreamBasicDescription(
@@ -484,9 +486,9 @@ enum CAFFile {
                     mBitsPerChannel: bits, mReserved: 0
                 ))
             case fourCharacterCode("kuki"):
-                layout?.cookie = storage.read(at: offset + 12, count: Int(length))
+                layout?.cookie = storage.read(at: offset + 12, count: Int(min(length, size - offset - 12)))
             case fourCharacterCode("pakt"):
-                table = storage.read(at: offset + 12, count: Int(length))
+                table = storage.read(at: offset + 12, count: Int(min(length, size - offset - 12)))
             case fourCharacterCode("data"):
                 layout?.dataOffset = offset + 16
                 layout?.byteCount = max(0, length - 4)
@@ -528,12 +530,14 @@ enum CAFFile {
         }
         var offset: Int64 = 0
         var packets: [AudioFilePacket] = []
-        packets.reserveCapacity(Int(clamping: count))
+        // Each packet that varies takes a byte or more.
+        guard count >= 0, count <= Int64(table.count) else { return false }
+        packets.reserveCapacity(Int(count))
         for _ in 0..<count {
             let size = layout.isConstantBitRate ? UInt64(layout.format.mBytesPerPacket) : number()
             let frames = layout.format.mFramesPerPacket > 0 ? UInt64(layout.format.mFramesPerPacket) : number()
-            guard let size, let frames else { return false }
-            packets.append(AudioFilePacket(offset: offset, size: UInt32(size), frames: UInt32(frames)))
+            guard let size = size.flatMap(UInt32.init(exactly:)), let frames = frames.flatMap(UInt32.init(exactly:)) else { return false }
+            packets.append(AudioFilePacket(offset: offset, size: size, frames: frames))
             offset += Int64(size)
         }
         layout.packets = packets
