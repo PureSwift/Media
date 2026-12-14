@@ -12,7 +12,7 @@ any platform Swift does.
 | `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
 | `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses. |
-| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession` and `VTPixelTransferSession`, `AudioConverter`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
+| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession` and `VTPixelTransferSession`, `AudioConverter`, `AudioFile` and `ExtAudioFile`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
 ## MediaCore
 
@@ -357,6 +357,42 @@ Where it differs from Apple's: it encodes AAC only, other codecs giving
 function, sendable, rather than a C one, which non-capturing closures
 convert to alike; and it changes rate with libswresample, so its samples
 differ from Apple's by a little.
+
+### Audio files
+
+`AudioFile` reads and writes WAVE, AIFF and AIFC, CAF, and M4A or MPEG-4
+of AAC or Apple Lossless, laid out as Apple's are: the audio at 4096 bytes,
+after filler, a CAF's packet table after it, an M4A's priming and length
+in an `iTunSMPB` tag and an edit list. It reads any other file FFmpeg
+knows, such as MP3 or FLAC, its packets held in memory. Packets of linear
+PCM are written anywhere up to the end; packets that vary, at the end,
+described.
+
+`ExtAudioFile` reads and writes them as linear PCM of the client's format,
+through `AudioConverter`:
+
+```swift
+var file: ExtAudioFileRef?
+ExtAudioFileOpenURL(url as CFURL, &file)
+var client = AudioStreamBasicDescription(/* 48 kHz stereo floats */)
+ExtAudioFileSetProperty(file!, kExtAudioFileProperty_ClientDataFormat, UInt32(MemoryLayout.size(ofValue: client)), &client)
+var frames: UInt32 = 4096
+ExtAudioFileRead(file!, &frames, &bufferList)
+```
+
+As with Apple's:
+- AAC is read without its priming and remainder, as long as its packet
+  table says, and seeks land on the frame, in the file's frames, whatever
+  the client's rate.
+- Channels of linear PCM are mapped, not mixed, mono to the first only past
+  stereo; stereo AAC read as mono is mixed, at -3 dB a side.
+- AAC written is primed with 2112 frames, its packet table and cookie as
+  Apple's encoder writes them, the peak rate unsaid, and Apple's reads it
+  back frame for frame; this reads Apple's.
+
+Where it differs from Apple's: it writes MP3, ADTS, FLAC and the like not
+at all, and linear PCM in an MPEG-4 not; it opens an MPEG-4 to read only;
+and an M4A's audio starts at 4096 bytes, where Apple's leaves more room.
 
 ## AVKit
 
