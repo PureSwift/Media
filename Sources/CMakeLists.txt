@@ -8,6 +8,9 @@ media_add_c_module(CFFmpegScale libswscale)
 media_add_c_module(CFFmpegResample libswresample)
 media_add_c_module(CFFmpegFilter libavfilter)
 media_add_c_module(CFFmpegFormat libavformat)
+# Their headers include CFFmpeg's, for libavutil.
+target_link_libraries(CFFmpegResample INTERFACE CFFmpeg)
+target_link_libraries(CFFmpegFilter INTERFACE CFFmpeg)
 
 media_add_library(VideoCodec)
 target_link_libraries(VideoCodec PUBLIC MediaCore PixelBuffers CFFmpeg CFFmpegScale)
