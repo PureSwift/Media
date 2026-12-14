@@ -11,8 +11,8 @@ any platform Swift does.
 | `AudioCodec` | Decoding coded audio (AAC, Opus, MP3, MP2, FLAC, Vorbis, AC-3, E-AC-3, ALAC) to linear PCM in any layout, rate and channels, encoding PCM, and playing PCM faster or slower at the same pitch, on libavcodec, libswresample and libavfilter. |
 | `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
 | `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
-| `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses. |
-| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession` and `VTPixelTransferSession`, `AudioConverter`, `AudioFile` and `ExtAudioFile`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
+| `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses; and `SDLAudioRenderer`, which asks a closure for PCM as SDL needs it. |
+| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession` and `VTPixelTransferSession`, `AudioConverter`, `AudioFile` and `ExtAudioFile`, `AudioQueue` and `AudioUnit`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
 ## MediaCore
 
@@ -347,7 +347,8 @@ Apple's:
 - Channels are mapped, not mixed: each output channel is its input's of the
   same number, or silent, or mono's, as the `ChannelMap` property says.
 - A change of rate lines up with its input, and gives as many frames as its
-  length makes at the new rate.
+  length makes at the new rate; without priming, by the `PrimeMethod`
+  property, it keeps pace from the start, late by its filter's delay.
 - AAC is primed with 2112 frames, at Apple's bit rates, its cookie the
   elementary stream descriptor Apple's gives; a decoder takes that cookie,
   or none, and gives back the priming.
@@ -393,6 +394,67 @@ As with Apple's:
 Where it differs from Apple's: it writes MP3, ADTS, FLAC and the like not
 at all, and linear PCM in an MPEG-4 not; it opens an MPEG-4 to read only;
 and an M4A's audio starts at 4096 bytes, where Apple's leaves more room.
+
+### Audio queues
+
+An `AudioQueue` plays buffers in turn through SDL, calling back as it's
+done with each:
+
+```swift
+var queue: AudioQueueRef?
+AudioQueueNewOutput(&pcm, { userData, queue, buffer in
+    // Fill the buffer again, and enqueue it.
+}, userData, nil, nil, 0, &queue)
+var buffer: AudioQueueBufferRef?
+AudioQueueAllocateBuffer(queue!, 16384, &buffer)
+// Fill buffer.pointee.mAudioData, and set its mAudioDataByteSize.
+AudioQueueEnqueueBuffer(queue!, buffer!, 0, nil)
+AudioQueueStart(queue!, nil)
+```
+
+It plays linear PCM, and coded audio with packet descriptions, calling
+back on a thread of its own, a run loop, or a dispatch queue. As with
+Apple's:
+- Stopping at once, resetting and disposing call back for every buffer
+  queued before they return; stopping otherwise plays what's queued first.
+- `IsRunning`'s listeners are told as it starts and stops. Paused, it's
+  still running, and its time holds.
+- `AudioQueueOfflineRender` renders what's queued into a buffer instead,
+  in any format of PCM, and gives what there is when that runs out.
+
+Where it differs from Apple's: it only plays, with no queues that record,
+nor processing taps; the play rate, pitch and pan are kept but not applied; a
+volume is heard as between 0 and 1; buffers of coded audio aren't
+trimmed; and pausing, resetting or stopping a queue that renders offline
+does as it would playing, where Apple's varies.
+
+### Audio units
+
+The output units, `DefaultOutput`, `SystemOutput`, `HALOutput` and
+`GenericOutput`, and the `AUConverter`, are found with
+`AudioComponentFindNext`. They pull from a render callback, and convert
+from the input's format to the output's. The first three play through SDL
+once started; the others render when `AudioUnitRender` asks:
+
+```swift
+var description = AudioComponentDescription(
+    componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_DefaultOutput,
+    componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0
+)
+var unit: AudioUnit?
+AudioComponentInstanceNew(AudioComponentFindNext(nil, &description)!, &unit)
+var callback = AURenderCallbackStruct(inputProc: render, inputProcRefCon: context)
+AudioUnitSetProperty(unit!, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback,
+                     UInt32(MemoryLayout.size(ofValue: callback)))
+AudioUnitInitialize(unit!)
+AudioOutputUnitStart(unit!)
+```
+
+As with Apple's, the callback renders straight into the caller's buffers
+when nothing converts, and is asked for as many frames as the output's
+make at the input's rate. Where it differs: there are no other units, such
+as mixers, effects or `RemoteIO`, nor input from a device, connections
+between units, or choice of device.
 
 ## AVKit
 
