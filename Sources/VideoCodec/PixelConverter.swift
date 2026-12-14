@@ -72,6 +72,12 @@ public final class PixelConverter {
     /// format, at any size.
     public func convert(_ picture: PixelBuffer, into output: PixelBuffer) throws {
         guard picture.isInMemory, output.isInMemory, output.format == format else { throw VideoCodecError.mismatchedPicture }
+        if picture.format == format, picture.width == output.width, picture.height == output.height,
+           !format.isYUV || picture.color.range == output.color.range {
+            // Nothing to convert: the rows, as they are.
+            copy(picture, into: output)
+            return
+        }
         guard let sourceFormat = picture.format.ffmpegFormat else { throw VideoCodecError.unsupportedPixelFormat(picture.format.name) }
         let context = try prepare(for: picture, sourceFormat: sourceFormat, output: output)
         try withPlanes(of: picture) { sources in
@@ -98,13 +104,15 @@ public final class PixelConverter {
                       range: picture.color.range, outputWidth: output.width, outputHeight: output.height,
                       outputRange: format.isYUV ? output.color.range : .full)
         if let context, key == self.key { return context }
-        guard let made = cffmpeg_sws_cached_context(
-            context, Int32(picture.width), Int32(picture.height), sourceFormat,
-            Int32(output.width), Int32(output.height), ffmpegFormat
-        ) else {
+        let made = cffmpeg_sws_context(
+            context, Int32(picture.width), Int32(picture.height), sourceFormat, picture.color.range == .full ? 1 : 0,
+            Int32(output.width), Int32(output.height), ffmpegFormat, key.outputRange == .full ? 1 : 0
+        )
+        context = made
+        self.key = nil
+        guard let made else {
             throw VideoCodecError.unsupportedPixelFormat("\(picture.format.name) to \(format.name)")
         }
-        context = made
         let space: Int32 = switch matrix {
         case .bt709: SWS_CS_ITU709
         case .bt2020NonConstant: SWS_CS_BT2020
@@ -124,6 +132,21 @@ public final class PixelConverter {
     private func outputColor(for color: ColorInfo) -> ColorInfo {
         guard !format.isYUV else { return color }
         return ColorInfo(primaries: color.primaries, transferFunction: color.transferFunction, matrix: .identity, range: .full)
+    }
+}
+
+/// Copies a picture's rows into another of its format and size.
+private func copy(_ picture: PixelBuffer, into output: PixelBuffer) {
+    for index in picture.planes.indices {
+        let length = picture.planes[index].width * picture.format.planes[index].bytesPerElement
+        picture.withPlane(index) { source in
+            output.withMutablePlane(index) { destination in
+                for row in 0..<picture.planes[index].height {
+                    let from = row * picture.planes[index].bytesPerRow, to = row * output.planes[index].bytesPerRow
+                    destination.baseAddress!.advanced(by: to).copyMemory(from: source.baseAddress!.advanced(by: from), byteCount: length)
+                }
+            }
+        }
     }
 }
 
