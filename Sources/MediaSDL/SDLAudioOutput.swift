@@ -53,12 +53,17 @@ public final class SDLAudioOutput: AudioOutput {
     /// once opened. SDL's audio is started by the first output, and left
     /// running when outputs go.
     public init(device: SDL_AudioDeviceID = SDLAudioOutput.defaultDevice) throws {
-        try SDLAudioOutput.subsystem.withLock { isStarted in
+        try SDLAudioOutput.startAudio()
+        self.device = device
+    }
+
+    /// Starts SDL's audio, once.
+    static func startAudio() throws {
+        try subsystem.withLock { isStarted in
             guard !isStarted else { return }
             guard SDL_InitSubSystem(SDL_InitFlags(SDL_INIT_AUDIO)) else { throw Error.current }
             isStarted = true
         }
-        self.device = device
     }
 
     deinit {
@@ -75,7 +80,7 @@ public final class SDLAudioOutput: AudioOutput {
     /// an output while the app's main thread starts or stops video, which
     /// stopping audio each time the last output went would risk again and
     /// again. So it's started once, and never stopped here.
-    private static let subsystem = Mutex<Bool>(false)
+    static let subsystem = Mutex<Bool>(false)
 
     public func open(_ format: AudioFormat) throws {
         guard format.codec == .linearPCM, let pcm = format.pcm, pcm.isInterleaved, !pcm.isBigEndian else {
@@ -115,6 +120,10 @@ public final class SDLAudioOutput: AudioOutput {
 
     public var queuedDuration: MediaTime {
         guard let stream, let format, bytesPerFrame > 0 else { return .zero }
+        // Changing the rate for a device at another, SDL holds back the last
+        // few frames for what comes next: with nothing more to give the
+        // device, all of it has played.
+        guard SDL_GetAudioStreamAvailable(stream) > 0 else { return .zero }
         let bytes = max(Int(SDL_GetAudioStreamQueued(stream)), 0)
         return MediaTime(value: Int64(bytes / bytesPerFrame), timescale: Int32(format.sampleRate.rounded()))
     }
