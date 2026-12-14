@@ -42,7 +42,7 @@ if(MEDIA_BUILD_SDL)
     target_link_libraries(VideoToolbox PUBLIC MediaCore PixelBuffers VideoCodec CoreVideo CoreMedia)
 
     media_add_library(AudioToolbox)
-    target_link_libraries(AudioToolbox PUBLIC MediaCore MediaFiles AudioCodec CoreAudioTypes CoreVideo)
+    target_link_libraries(AudioToolbox PUBLIC MediaCore MediaFiles AudioCodec MediaSDL CoreAudioTypes CoreVideo)
 
     media_add_library(AVFoundation)
     target_link_libraries(AVFoundation PUBLIC
