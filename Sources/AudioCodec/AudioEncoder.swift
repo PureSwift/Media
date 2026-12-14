@@ -38,6 +38,10 @@ public final class AudioEncoder {
     /// per packet, as a file's track needs.
     public let format: AudioFormat
 
+    /// Frames of silence the codec puts before the first PCM given, which a
+    /// decoder gives back: 1024 for AAC here.
+    public let primingFrames: Int
+
     private let context: UnsafeMutablePointer<AVCodecContext>
 
     private let frame: UnsafeMutablePointer<AVFrame>
@@ -104,6 +108,7 @@ public final class AudioEncoder {
         self.codecFormat = codecFormat
         self.frameSize = context.pointee.frame_size > 0 && !anySize ? Int(context.pointee.frame_size) : 1024
         self.takesShortLastFrame = anySize || cffmpeg_codec_takes_small_last_frame(codec) != 0
+        self.primingFrames = Int(context.pointee.initial_padding)
         self.format = AudioFormat(
             codec: settings.codec, sampleRate: Double(rate), channelLayout: settings.channelLayout,
             framesPerPacket: anySize ? 0 : Int(context.pointee.frame_size), magicCookie: cookie
