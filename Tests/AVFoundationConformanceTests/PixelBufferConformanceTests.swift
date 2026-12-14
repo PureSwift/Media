@@ -41,7 +41,10 @@ import Testing
         #expect(CVPixelBufferGetBaseAddress(buffer) == nil)
         #expect(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
         let base = try #require(CVPixelBufferGetBaseAddress(buffer))
-        #expect(UnsafeRawBufferPointer(start: base, count: 448 * 50).allSatisfy { $0 == 0 })
+        // Apple's new buffers aren't cleared: memory freed before may come
+        // back as it was. Only that the pixels are there to write and read.
+        base.storeBytes(of: 0x5A, toByteOffset: 448 * 50 - 1, as: UInt8.self)
+        #expect(base.load(fromByteOffset: 448 * 50 - 1, as: UInt8.self) == 0x5A)
         #expect(CVPixelBufferUnlockBaseAddress(buffer, []) == kCVReturnSuccess)
         #expect(CVPixelBufferGetBaseAddress(buffer) == nil)
     }
