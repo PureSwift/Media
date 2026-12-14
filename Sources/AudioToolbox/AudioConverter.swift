@@ -315,6 +315,13 @@ final class AudioConverter {
     private func takeDecoded(_ sample: SampleBuffer) throws {
         guard let data = sample.data, case .audio(let format)? = sample.format else { return }
         let samples = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        if format.channelCount == 2, output.mChannelsPerFrame == 1, channelMap == [0] {
+            // Stereo decoded to mono is mixed, as Apple's decoders do, at
+            // -3 dB a side.
+            let mixed = stride(from: 0, to: samples.count - 1, by: 2).map { (samples[$0] + samples[$0 + 1]) * Float(0.5.squareRoot()) }
+            try take(mixed, channels: 1, rate: format.sampleRate)
+            return
+        }
         try take(samples, channels: format.channelCount, rate: format.sampleRate)
     }
 
