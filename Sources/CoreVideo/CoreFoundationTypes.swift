@@ -20,6 +20,10 @@ public typealias CFNumber = NSNumber
 
 public typealias CFData = NSData
 
+/// A file's or resource's address: `url as CFURL` works as on Apple's
+/// platforms.
+public typealias CFURL = NSURL
+
 public typealias CFBoolean = NSNumber
 
 /// Any CoreFoundation object: any class's instance here.
