@@ -12,7 +12,7 @@ any platform Swift does.
 | `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
 | `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses. |
-| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession` and `VTPixelTransferSession`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
+| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession` and `VTPixelTransferSession`, `AudioConverter`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
 ## MediaCore
 
@@ -318,6 +318,45 @@ first transfer, but this one at each; the destination's primaries,
 transfer function, ICC profile, clean aperture and pixel aspect ratio, and
 the downsampling mode, are kept as properties but not applied; and it
 scales bilinearly, so edges between colors come out a little softer.
+
+## AudioToolbox
+
+On Linux, an `AudioConverter` converts audio from one stream description
+to another, as Apple's does: linear PCM between sample formats, layouts,
+rates and channels; coded audio, such as AAC, MP3, FLAC, Opus or ALAC, to
+PCM on `AudioDecoder`; and PCM to AAC on `AudioEncoder`:
+
+```swift
+import AudioToolbox
+
+var converter: AudioConverterRef?
+AudioConverterNew(&pcm, &aac, &converter)
+var packets: UInt32 = 1
+AudioConverterFillComplexBuffer(converter!, { _, ioPackets, ioData, _, userData in
+    // Point ioData's buffers at the PCM there is, and say how many frames.
+    return noErr
+}, userData, &packets, &bufferList, &packetDescriptions)
+```
+
+`FillComplexBuffer` asks its input for what it needs, and gives what it
+converted, with the input's error, if it fails; `ConvertBuffer` and
+`ConvertComplexBuffer` convert PCM of the same rate in one go. As with
+Apple's:
+- Samples are scaled by their bits, and floats rounded half away from zero
+  and clipped.
+- Channels are mapped, not mixed: each output channel is its input's of the
+  same number, or silent, or mono's, as the `ChannelMap` property says.
+- A change of rate lines up with its input, and gives as many frames as its
+  length makes at the new rate.
+- AAC is primed with 2112 frames, at Apple's bit rates, its cookie the
+  elementary stream descriptor Apple's gives; a decoder takes that cookie,
+  or none, and gives back the priming.
+
+Where it differs from Apple's: it encodes AAC only, other codecs giving
+`kAudioConverterErr_FormatNotSupported`; its input callback is a Swift
+function, sendable, rather than a C one, which non-capturing closures
+convert to alike; and it changes rate with libswresample, so its samples
+differ from Apple's by a little.
 
 ## AVKit
 
