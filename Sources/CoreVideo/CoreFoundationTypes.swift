@@ -87,3 +87,29 @@ public typealias OSType = FourCharCode
 public typealias OSStatus = Int32
 
 public let noErr: OSStatus = 0
+
+/// A C boolean of Apple's, a byte, as Swift sees it.
+public struct DarwinBoolean: ExpressibleByBooleanLiteral, Hashable, Sendable, CustomStringConvertible {
+
+    private var value: UInt8
+
+    public init(_ value: Bool) {
+        self.value = value ? 1 : 0
+    }
+
+    public init(booleanLiteral value: Bool) {
+        self.init(value)
+    }
+
+    public var boolValue: Bool { value != 0 }
+
+    public var description: String { boolValue.description }
+
+    public static func == (lhs: DarwinBoolean, rhs: DarwinBoolean) -> Bool {
+        lhs.boolValue == rhs.boolValue
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(boolValue)
+    }
+}
