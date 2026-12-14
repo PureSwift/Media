@@ -38,6 +38,9 @@ if(MEDIA_BUILD_SDL)
     media_add_library(VideoToolbox)
     target_link_libraries(VideoToolbox PUBLIC MediaCore PixelBuffers VideoCodec CoreVideo CoreMedia)
 
+    media_add_library(AudioToolbox)
+    target_link_libraries(AudioToolbox PUBLIC MediaCore AudioCodec CoreAudioTypes CoreVideo)
+
     media_add_library(AVFoundation)
     target_link_libraries(AVFoundation PUBLIC
       CoreMedia MediaCore PixelBuffers VideoCodec MediaPlayback MediaSDL CacaoRender)
