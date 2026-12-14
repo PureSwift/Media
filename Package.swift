@@ -140,8 +140,9 @@ var appleTargets: [Target] {
         .target(name: "CoreMedia", dependencies: ["MediaCore", "PixelBuffers", "CoreAudioTypes", "CoreVideo"]),
         // `VTDecompressionSession`, over VideoCodec.
         .target(name: "VideoToolbox", dependencies: ["MediaCore", "PixelBuffers", "VideoCodec", "CoreVideo", "CoreMedia"]),
-        // `AudioConverter`, over AudioCodec.
-        .target(name: "AudioToolbox", dependencies: ["MediaCore", "AudioCodec", "CoreAudioTypes", "CoreVideo"]),
+        // `AudioConverter`, `AudioFile` and `ExtAudioFile`, over AudioCodec
+        // and MediaFiles.
+        .target(name: "AudioToolbox", dependencies: ["MediaCore", "MediaFiles", "AudioCodec", "CoreAudioTypes", "CoreVideo"]),
         // `AVPlayer`, which decodes on a thread of its own and publishes
         // pictures to one of Cacao's external surfaces.
         .target(
