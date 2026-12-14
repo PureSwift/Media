@@ -12,7 +12,7 @@ any platform Swift does.
 | `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
 | `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses. |
-| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession` and `VTCompressionSession`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
+| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession` and `VTPixelTransferSession`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
 ## MediaCore
 
@@ -293,6 +293,31 @@ the next stream, its first picture or the first after `CompleteFrames`,
 which gives every sample held back whatever the time it's given, and after
 which the next picture is a keyframe; and it encodes in software only, so
 `UsingHardwareAcceleratedVideoEncoder` isn't a property.
+
+A `VTPixelTransferSession` copies a picture from one pixel buffer to
+another, in the destination's format and at its size, on `PixelConverter`:
+
+```swift
+var session: VTPixelTransferSession?
+VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session)
+VTSessionSetProperty(session!, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Letterbox)
+VTPixelTransferSessionTransferImage(session!, from: decoded, to: bgra)
+```
+
+It converts between BGRA, gray, and 8- and 10-bit 4:2:0 in either range,
+with Apple's matrices: YUV without one attached is taken to be BT.709, RGB
+is made YUV with the `DestinationYCbCrMatrix` property, or BT.709, and the
+destination tagged with it, and YUV of one matrix is made YUV of another.
+The source's attachments that propagate go to the destination, which keeps
+its own, and RGB made from YUV or gray is tagged as opaque. `ScalingMode`
+stretches the source, crops it to its clean aperture, or fits it, in
+proportion, between black bars.
+
+Where it differs from Apple's: Apple's takes its scaling mode once, at its
+first transfer, but this one at each; the destination's primaries,
+transfer function, ICC profile, clean aperture and pixel aspect ratio, and
+the downsampling mode, are kept as properties but not applied; and it
+scales bilinearly, so edges between colors come out a little softer.
 
 ## AVKit
 
