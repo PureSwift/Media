@@ -264,7 +264,9 @@ final class AudioConverter {
         }
         if rate > 0, outputRate > 0, rate != outputRate {
             if rateConverter?.inputRate != rate {
-                rateConverter = try SampleRateConverter(channelCount: outputs, inputRate: rate, outputRate: outputRate)
+                rateConverter = try SampleRateConverter(
+                    channelCount: outputs, inputRate: rate, outputRate: outputRate, startsAtOnce: primeMethod == kConverterPrimeMethod_None
+                )
             }
             mapped = try rateConverter!.convert(mapped)
         }
@@ -459,7 +461,8 @@ final class AudioConverter {
         encoder = nil
         isEncoding = false
         encoderFinished = false
-        if let rateConverter { try? rateConverter.reset() }
+        // Made again as the input comes, by the prime method as it is then.
+        rateConverter = nil
         pcm.removeAll()
         pcmRead = 0
         packets.removeAll()
