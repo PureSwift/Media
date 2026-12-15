@@ -4,12 +4,32 @@ import MediaSDL
 
 /// A kind of audio unit there is: Apple's output units, which play through
 /// SDL, the generic output, which renders when asked, and the converter.
+/// And those a process registers.
 final class AudioUnitComponent: @unchecked Sendable {
+
+    /// Makes an instance, or gives why it can't.
+    typealias Factory = @Sendable (AudioUnitComponent) -> Result<ComponentInstance, AudioComponentError>
 
     let description: AudioComponentDescription
     let name: String
+    let factory: Factory
+    /// The class of an audio unit registered with
+    /// `AUAudioUnit.registerSubclass`.
+    let subclass: AUAudioUnit.Type?
+
+    init(description: AudioComponentDescription, name: String, version: UInt32, subclass: AUAudioUnit.Type? = nil,
+         factory: @escaping Factory) {
+        self.description = description
+        self.name = name
+        self.version = version
+        self.subclass = subclass
+        self.factory = factory
+    }
 
     private init(subType: OSType, type: OSType = kAudioUnitType_Output, name: String) {
+        self.factory = { .success(AudioUnitInstance($0)) }
+        self.subclass = nil
+        self.version = 0x1_0600
         self.description = AudioComponentDescription(
             componentType: type, componentSubType: subType, componentManufacturer: kAudioUnitManufacturer_Apple,
             componentFlags: kAudioComponentFlag_SandboxSafe, componentFlagsMask: 0)
@@ -17,7 +37,7 @@ final class AudioUnitComponent: @unchecked Sendable {
     }
 
     /// Those there are, by type and subtype, as Apple's are found.
-    static let all: [AudioUnitComponent] = [
+    private static let builtIn: [AudioUnitComponent] = [
         AudioUnitComponent(subType: kAudioUnitSubType_HALOutput, name: "Apple: AudioDeviceOutput"),
         AudioUnitComponent(subType: kAudioUnitSubType_DefaultOutput, name: "Apple: DefaultOutputUnit"),
         AudioUnitComponent(subType: kAudioUnitSubType_GenericOutput, name: "Apple: GenericOutput"),
@@ -25,8 +45,27 @@ final class AudioUnitComponent: @unchecked Sendable {
         AudioUnitComponent(subType: kAudioUnitSubType_AUConverter, type: kAudioUnitType_FormatConverter, name: "Apple: AUConverter"),
     ]
 
-    /// Apple's version: 1.6.0.
-    let version: UInt32 = 0x1_0600
+    private static let registryLock = NSLock()
+    nonisolated(unsafe) private static var registered: [AudioUnitComponent] = []
+
+    /// The module's, then those registered: of those with the same
+    /// description, the latest version first.
+    static var all: [AudioUnitComponent] { registryLock.withLock { builtIn + registered } }
+
+    static func register(_ component: AudioUnitComponent) {
+        registryLock.withLock {
+            let wanted = component.description
+            let index = registered.firstIndex {
+                let description = $0.description
+                return description.componentType == wanted.componentType && description.componentSubType == wanted.componentSubType
+                    && description.componentManufacturer == wanted.componentManufacturer && $0.version <= component.version
+            }
+            registered.insert(component, at: index ?? registered.endIndex)
+        }
+    }
+
+    /// Apple's own are 1.6.0.
+    let version: UInt32
 
     var reference: AudioComponent { AudioComponent(Unmanaged.passUnretained(self).toOpaque()) }
 
@@ -39,8 +78,20 @@ final class AudioUnitComponent: @unchecked Sendable {
 
     var isOutput: Bool { description.componentType == kAudioUnitType_Output }
 
+    /// A new instance, kept until it's disposed of.
+    func makeInstance() -> Result<ComponentInstance, AudioComponentError> {
+        let made = factory(self)
+        if case .success(let instance) = made { _ = Unmanaged.passRetained(instance) }
+        return made
+    }
+
     /// Whether it plays on a device.
     var isDevice: Bool { isOutput && description.componentSubType != kAudioUnitSubType_GenericOutput }
+}
+
+/// Why a component gave no instance.
+struct AudioComponentError: Error {
+    let status: OSStatus
 }
 
 /// An audio unit, as Apple's output and converter units are: its input,
@@ -53,7 +104,7 @@ final class AudioUnitComponent: @unchecked Sendable {
 /// for as many frames of input as the output's frames make, into the
 /// caller's buffers when nothing is converted and its own when something
 /// is; and more frames than the slice's most are refused.
-final class AudioUnitInstance: @unchecked Sendable {
+final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
 
     struct Listener {
         let id: AudioUnitPropertyID
@@ -65,8 +116,6 @@ final class AudioUnitInstance: @unchecked Sendable {
         let proc: AURenderCallback
         let userData: UnsafeMutableRawPointer?
     }
-
-    let component: AudioUnitComponent
 
     /// Held to change it and to render; a render's callbacks may call back
     /// in.
@@ -98,10 +147,10 @@ final class AudioUnitInstance: @unchecked Sendable {
     private var renderer: SDLAudioRenderer?
     private var deviceTime: Double = 0
 
-    var reference: AudioUnit { AudioUnit(Unmanaged.passUnretained(self).toOpaque()) }
+    /// The unit whose output is the input, if one is connected.
+    private var connection: AudioUnitConnection?
 
-    init(_ component: AudioUnitComponent) {
-        self.component = component
+    override init(_ component: AudioUnitComponent) {
         let canonical = AudioStreamBasicDescription.linearPCM(rate: 44100, channels: 2, bits: 32, float: true).nonInterleaved
         self.inputFormat = canonical
         if component.isDevice {
@@ -112,6 +161,7 @@ final class AudioUnitInstance: @unchecked Sendable {
             self.outputFormat = canonical
             self.maximumFrames = 1156
         }
+        super.init(component)
     }
 
     deinit {
@@ -121,7 +171,15 @@ final class AudioUnitInstance: @unchecked Sendable {
 
     // MARK: Initializing
 
-    func initialize() -> OSStatus {
+    override func canDo(_ selector: Int16) -> Bool {
+        switch Int(selector) {
+        case 1...7, 9...11, 14...18: true
+        case kAudioOutputUnitStartSelect, kAudioOutputUnitStopSelect: component.isOutput
+        default: false
+        }
+    }
+
+    override func initialize() -> OSStatus {
         lock.withLock {
             let status = makeConverter()
             if status == noErr { isInitialized = true }
@@ -129,7 +187,7 @@ final class AudioUnitInstance: @unchecked Sendable {
         }
     }
 
-    func uninitialize() -> OSStatus {
+    override func uninitialize() -> OSStatus {
         lock.withLock {
             isInitialized = false
             if let converter { AudioConverterDispose(converter) }
@@ -164,7 +222,7 @@ final class AudioUnitInstance: @unchecked Sendable {
 
     // MARK: Rendering
 
-    func render(_ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>, _ time: UnsafePointer<AudioTimeStamp>, bus: UInt32,
+    override func render(_ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>, _ time: UnsafePointer<AudioTimeStamp>, bus: UInt32,
                 frames: UInt32, _ data: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
         lock.lock()
         defer { lock.unlock() }
@@ -284,7 +342,7 @@ final class AudioUnitInstance: @unchecked Sendable {
         }
     }
 
-    func reset() -> OSStatus {
+    override func reset(_ scope: AudioUnitScope, _ element: AudioUnitElement) -> OSStatus {
         lock.withLock {
             if let converter { AudioConverterReset(converter) }
         }
@@ -293,7 +351,7 @@ final class AudioUnitInstance: @unchecked Sendable {
 
     // MARK: Output devices
 
-    func start() -> OSStatus {
+    override func start() -> OSStatus {
         guard component.isOutput else { return unimpErr }
         lock.lock()
         if component.isDevice {
@@ -322,7 +380,7 @@ final class AudioUnitInstance: @unchecked Sendable {
         return noErr
     }
 
-    func stop() -> OSStatus {
+    override func stop() -> OSStatus {
         guard component.isOutput else { return unimpErr }
         lock.lock()
         let renderer = renderer
@@ -363,6 +421,58 @@ final class AudioUnitInstance: @unchecked Sendable {
 
     // MARK: Properties
 
+    private var hasVolume: Bool { component.isDevice }
+
+    nonisolated(unsafe) private static let volumeName = Unmanaged.passRetained("Volume" as NSString as CFString)
+
+    private var presetName = "Untitled"
+
+    /// What the unit saves, and is set from.
+    private func classInfo() -> [String: Any] {
+        [kAUPresetVersionKey: 0, kAUPresetTypeKey: Int(component.description.componentType),
+         kAUPresetSubtypeKey: Int(component.description.componentSubType),
+         kAUPresetManufacturerKey: Int(component.description.componentManufacturer), kAUPresetNameKey: presetName,
+         kAUPresetDataKey: hasVolume ? Data(AudioQueue.bytes(volume)) : Data()]
+    }
+
+    private func setClassInfo(_ info: [String: Any]) -> OSStatus {
+        func code(_ key: String) -> OSType? { (info[key] as? NSNumber)?.uint32Value }
+        guard code(kAUPresetTypeKey) == component.description.componentType,
+              code(kAUPresetSubtypeKey) == component.description.componentSubType,
+              code(kAUPresetManufacturerKey) == component.description.componentManufacturer else { return kAudioUnitErr_InvalidPropertyValue }
+        if let name = info[kAUPresetNameKey] as? String { presetName = name }
+        if hasVolume, let data = info[kAUPresetDataKey] as? Data, data.count >= 4 {
+            volume = data.withUnsafeBytes { $0.loadUnaligned(as: AudioUnitParameterValue.self) }
+        }
+        return noErr
+    }
+
+    /// Takes the input from another unit's output, in its format; nothing
+    /// is a connection from no unit.
+    private func connect(_ new: AudioUnitConnection) -> OSStatus {
+        guard let source = new.sourceAudioUnit else {
+            if connection != nil { renderCallback = nil }
+            connection = nil
+            return noErr
+        }
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        let status = ComponentInstance.from(source).getProperty(
+            kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, new.sourceOutputNumber, &format, &size)
+        guard status == noErr else { return status }
+        guard PCMFormat(format) != nil else { return kAudioUnitErr_FormatNotSupported }
+        let bus = new.sourceOutputNumber
+        inputFormat = format
+        connection = new
+        // The source is as this unit was given it: not kept.
+        nonisolated(unsafe) let unit = source
+        renderCallback = AURenderCallbackStruct(inputProc: { _, flags, time, _, frames, data in
+            guard let data else { return kAudio_ParamError }
+            return ComponentInstance.from(unit).render(flags, time, bus: bus, frames: frames, data)
+        }, inputProcRefCon: nil)
+        return isInitialized ? makeConverter() : noErr
+    }
+
     private func format(_ scope: AudioUnitScope, _ element: AudioUnitElement) -> (OSStatus, AudioStreamBasicDescription) {
         guard element == 0 else { return (kAudioUnitErr_InvalidElement, AudioStreamBasicDescription()) }
         switch scope {
@@ -388,6 +498,30 @@ final class AudioUnitInstance: @unchecked Sendable {
             guard scope == kAudioUnitScope_Input else { return (kAudioUnitErr_InvalidScope, [], false) }
             guard element == 0 else { return (kAudioUnitErr_InvalidElement, [], false) }
             return (noErr, Array(repeating: 0, count: MemoryLayout<AURenderCallbackStruct>.size), true)
+        case kAudioUnitProperty_MakeConnection:
+            guard scope == kAudioUnitScope_Input else { return (kAudioUnitErr_InvalidScope, [], false) }
+            guard element == 0 else { return (kAudioUnitErr_InvalidElement, [], false) }
+            return (noErr, Array(repeating: 0, count: MemoryLayout<AudioUnitConnection>.size), true)
+        case kAudioUnitProperty_ParameterList:
+            return (noErr, hasVolume && scope == kAudioUnitScope_Global ? AudioQueue.bytes(kHALOutputParam_Volume) : [], false)
+        case kAudioUnitProperty_ParameterInfo where hasVolume && scope == kAudioUnitScope_Global:
+            // Its element is the parameter it's about.
+            guard element == kHALOutputParam_Volume else { return (kAudioUnitErr_InvalidParameter, [], false) }
+            var info = AudioUnitParameterInfo()
+            withUnsafeMutableBytes(of: &info.name) { $0.copyBytes(from: "Volume".utf8) }
+            info.cfNameString = Self.volumeName
+            info.maxValue = 1
+            info.defaultValue = 1
+            info.unit = .linearGain
+            info.flags = [.flag_HasCFNameString, .flag_IsReadable, .flag_IsWritable]
+            return (noErr, AudioQueue.bytes(info), false)
+        case kAudioUnitProperty_SupportedNumChannels where scope == kAudioUnitScope_Global:
+            // Any number of channels in, and any out.
+            return (noErr, AudioQueue.bytes(AUChannelInfo(inChannels: -1, outChannels: -2)), false)
+        case kAudioUnitProperty_ClassInfo where scope == kAudioUnitScope_Global:
+            return (noErr, Array(repeating: 0, count: MemoryLayout<UnsafeRawPointer>.size), true)
+        case kAudioUnitProperty_PresentPreset where scope == kAudioUnitScope_Global:
+            return (noErr, AudioQueue.bytes(AUPreset(presetNumber: -1, presetName: .passRetained(presetName as NSString))), true)
         case kAudioUnitProperty_MaximumFramesPerSlice:
             return (noErr, AudioQueue.bytes(maximumFrames), true)
         case kAudioUnitProperty_ElementCount:
@@ -408,7 +542,7 @@ final class AudioUnitInstance: @unchecked Sendable {
         }
     }
 
-    func setProperty(_ id: AudioUnitPropertyID, _ scope: AudioUnitScope, _ element: AudioUnitElement, _ data: UnsafeRawPointer?,
+    override func setProperty(_ id: AudioUnitPropertyID, _ scope: AudioUnitScope, _ element: AudioUnitElement, _ data: UnsafeRawPointer?,
                      _ size: UInt32) -> OSStatus {
         lock.lock()
         guard scope <= kAudioUnitScope_Output else {
@@ -449,7 +583,13 @@ final class AudioUnitInstance: @unchecked Sendable {
             guard let data, size >= MemoryLayout<AURenderCallbackStruct>.size else { return kAudioUnitErr_InvalidPropertyValue }
             let callback = data.assumingMemoryBound(to: AURenderCallbackStruct.self).pointee
             renderCallback = callback.inputProc == nil ? nil : callback
+            connection = nil
             return noErr
+        case kAudioUnitProperty_MakeConnection:
+            guard scope == kAudioUnitScope_Input else { return kAudioUnitErr_InvalidScope }
+            guard element == 0 else { return kAudioUnitErr_InvalidElement }
+            guard let data, size >= MemoryLayout<AudioUnitConnection>.size else { return kAudioUnitErr_InvalidPropertyValue }
+            return connect(data.assumingMemoryBound(to: AudioUnitConnection.self).pointee)
         case kAudioUnitProperty_MaximumFramesPerSlice:
             guard let frames = value(UInt32.self) else { return kAudioUnitErr_InvalidPropertyValue }
             maximumFrames = frames
@@ -460,6 +600,21 @@ final class AudioUnitInstance: @unchecked Sendable {
             return isInitialized ? makeConverter() : noErr
         case kAudioUnitProperty_ShouldAllocateBuffer:
             return noErr
+        case kAudioUnitProperty_ClassInfo where scope == kAudioUnitScope_Global:
+            guard let data, size >= MemoryLayout<UnsafeRawPointer>.size,
+                  let object = data.load(as: UnsafeRawPointer?.self),
+                  let info = Unmanaged<AnyObject>.fromOpaque(object).takeUnretainedValue() as? NSDictionary as? [String: Any] else {
+                return kAudioUnitErr_InvalidPropertyValue
+            }
+            return setClassInfo(info)
+        case kAudioUnitProperty_PresentPreset where scope == kAudioUnitScope_Global:
+            guard let preset = value(AUPreset.self) else { return kAudioUnitErr_InvalidPropertyValue }
+            // Those there are are the user's, which are only a name.
+            guard preset.presetNumber < 0 else { return kAudioUnitErr_InvalidPropertyValue }
+            if let name = preset.presetName?.takeUnretainedValue() { presetName = name as String }
+            return noErr
+        case kAudioUnitProperty_ParameterList, kAudioUnitProperty_ParameterInfo, kAudioUnitProperty_SupportedNumChannels:
+            return kAudioUnitErr_PropertyNotWritable
         case kAudioUnitProperty_ElementCount, kAudioUnitProperty_Latency, kAudioUnitProperty_TailTime, kAudioUnitProperty_LastRenderError:
             return kAudioUnitErr_PropertyNotWritable
         case kAudioOutputUnitProperty_IsRunning where component.isOutput:
@@ -469,40 +624,95 @@ final class AudioUnitInstance: @unchecked Sendable {
         }
     }
 
-    func parameter(_ id: AudioUnitParameterID, _ scope: AudioUnitScope, _ element: AudioUnitElement) -> AudioUnitParameterValue? {
+    override func propertyInfo(_ id: AudioUnitPropertyID, _ scope: AudioUnitScope, _ element: AudioUnitElement,
+                               _ size: UnsafeMutablePointer<UInt32>?, _ writable: UnsafeMutablePointer<DarwinBoolean>?) -> OSStatus {
+        // A parameter's information is sized without which.
+        let element = id == kAudioUnitProperty_ParameterInfo && hasVolume ? kHALOutputParam_Volume : element
+        if id == kAudioUnitProperty_PresentPreset, scope == kAudioUnitScope_Global {
+            size?.pointee = UInt32(MemoryLayout<AUPreset>.size)
+            writable?.pointee = true
+            return noErr
+        }
+        let (status, bytes, isWritable) = property(id, scope, element)
+        guard status == noErr else { return status }
+        size?.pointee = UInt32(bytes.count)
+        writable?.pointee = DarwinBoolean(isWritable)
+        return noErr
+    }
+
+    override func getProperty(_ id: AudioUnitPropertyID, _ scope: AudioUnitScope, _ element: AudioUnitElement,
+                              _ data: UnsafeMutableRawPointer, _ size: UnsafeMutablePointer<UInt32>) -> OSStatus {
+        // These can only be set.
+        guard id != kAudioUnitProperty_SetRenderCallback, id != kAudioUnitProperty_MakeConnection else {
+            return kAudioUnitErr_InvalidProperty
+        }
+        let (status, bytes, _) = property(id, scope, element)
+        guard status == noErr else { return status }
+        guard Int(size.pointee) >= bytes.count else { return kAudioUnitErr_InvalidPropertyValue }
+        if id == kAudioUnitProperty_ClassInfo {
+            // The caller's to release.
+            let info = Unmanaged.passRetained(lock.withLock { classInfo() } as NSDictionary)
+            data.storeBytes(of: UnsafeRawPointer(info.toOpaque()), as: UnsafeRawPointer.self)
+        } else if !bytes.isEmpty {
+            bytes.withUnsafeBytes { data.copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+        }
+        size.pointee = UInt32(bytes.count)
+        return noErr
+    }
+
+    // MARK: Parameters
+
+    override func getParameter(_ id: AudioUnitParameterID, _ scope: AudioUnitScope, _ element: AudioUnitElement,
+                               _ value: UnsafeMutablePointer<AudioUnitParameterValue>) -> OSStatus {
         lock.withLock {
-            guard component.isDevice, id == kHALOutputParam_Volume, scope == kAudioUnitScope_Global else { return nil }
-            return volume
+            guard hasVolume, id == kHALOutputParam_Volume, scope == kAudioUnitScope_Global else { return kAudioUnitErr_InvalidParameter }
+            value.pointee = volume
+            return noErr
         }
     }
 
-    func setParameter(_ id: AudioUnitParameterID, _ scope: AudioUnitScope, _ element: AudioUnitElement,
-                      _ value: AudioUnitParameterValue) -> OSStatus {
+    override func setParameter(_ id: AudioUnitParameterID, _ scope: AudioUnitScope, _ element: AudioUnitElement,
+                               _ value: AudioUnitParameterValue, offset: UInt32) -> OSStatus {
         lock.withLock {
-            guard component.isDevice, id == kHALOutputParam_Volume, scope == kAudioUnitScope_Global else { return kAudioUnitErr_InvalidParameter }
+            guard hasVolume, id == kHALOutputParam_Volume, scope == kAudioUnitScope_Global else { return kAudioUnitErr_InvalidParameter }
             volume = value
             return noErr
         }
     }
 
+    /// Sets what each event comes to; as with Apple's, one for a parameter
+    /// there isn't is nothing.
+    override func schedule(_ events: UnsafeBufferPointer<AudioUnitParameterEvent>) -> OSStatus {
+        for event in events {
+            let value = event.eventType == .parameterEvent_Ramped ? event.eventValues.ramp.endValue : event.eventValues.immediate.value
+            _ = setParameter(event.parameter, event.scope, event.element, value, offset: 0)
+        }
+        return noErr
+    }
+
     // MARK: Listeners
 
-    func addListener(_ id: AudioUnitPropertyID, _ proc: @escaping AudioUnitPropertyListenerProc, _ userData: UnsafeMutableRawPointer?) {
+    override func addListener(_ id: AudioUnitPropertyID, _ proc: @escaping AudioUnitPropertyListenerProc,
+                              _ userData: UnsafeMutableRawPointer?) -> OSStatus {
         lock.withLock { listeners.append(Listener(id: id, proc: proc, userData: userData)) }
+        return noErr
     }
 
     /// Apple's matches the function as well; a Swift function can't be
     /// compared, so here it's the property and the user data.
-    func removeListener(_ id: AudioUnitPropertyID, _ userData: UnsafeMutableRawPointer?, all: Bool) {
+    override func removeListener(_ id: AudioUnitPropertyID, _ userData: UnsafeMutableRawPointer?, all: Bool) -> OSStatus {
         lock.withLock { listeners.removeAll { $0.id == id && (all || $0.userData == userData) } }
+        return noErr
     }
 
-    func addNotify(_ proc: @escaping AURenderCallback, _ userData: UnsafeMutableRawPointer?) {
+    override func addNotify(_ proc: @escaping AURenderCallback, _ userData: UnsafeMutableRawPointer?) -> OSStatus {
         lock.withLock { notifies.append(Notify(proc: proc, userData: userData)) }
+        return noErr
     }
 
-    func removeNotify(_ userData: UnsafeMutableRawPointer?) {
+    override func removeNotify(_ userData: UnsafeMutableRawPointer?) -> OSStatus {
         lock.withLock { notifies.removeAll { $0.userData == userData } }
+        return noErr
     }
 
     private func changedProperty(_ id: AudioUnitPropertyID, _ scope: AudioUnitScope, _ element: AudioUnitElement) {
@@ -513,9 +723,9 @@ final class AudioUnitInstance: @unchecked Sendable {
         }
     }
 
-    func dispose() {
+    override func dispose() -> OSStatus {
         _ = stop()
-        Unmanaged.passUnretained(self).release()
+        return super.dispose()
     }
 }
 
@@ -533,66 +743,77 @@ extension AudioStreamBasicDescription {
 
 // MARK: - Functions
 
-private func unit(_ reference: AudioUnit) -> AudioUnitInstance {
-    Unmanaged<AudioUnitInstance>.fromOpaque(UnsafeRawPointer(reference)).takeUnretainedValue()
+private func unit(_ reference: AudioUnit) -> ComponentInstance {
+    ComponentInstance.from(reference)
 }
 
-private func component(_ reference: AudioComponent) -> AudioUnitComponent {
+func component(_ reference: AudioComponent) -> AudioUnitComponent {
     Unmanaged<AudioUnitComponent>.fromOpaque(UnsafeRawPointer(reference)).takeUnretainedValue()
 }
 
 /// The next kind of unit after `inComponent`, or the first with nil, that
 /// `inDesc` describes.
+@discardableResult
 public func AudioComponentFindNext(_ inComponent: AudioComponent?, _ inDesc: UnsafePointer<AudioComponentDescription>) -> AudioComponent? {
     var candidates = AudioUnitComponent.all[...]
-    if let inComponent, let index = AudioUnitComponent.all.firstIndex(where: { $0 === component(inComponent) }) {
-        candidates = AudioUnitComponent.all[(index + 1)...]
+    if let inComponent, let index = candidates.firstIndex(where: { $0 === component(inComponent) }) {
+        candidates = candidates[(index + 1)...]
     }
     return candidates.first { $0.matches(inDesc.pointee) }?.reference
 }
 
 /// How many kinds of unit `inDesc` describes.
+@discardableResult
 public func AudioComponentCount(_ inDesc: UnsafePointer<AudioComponentDescription>) -> UInt32 {
     UInt32(AudioUnitComponent.all.filter { $0.matches(inDesc.pointee) }.count)
 }
 
+@discardableResult
 public func AudioComponentGetDescription(_ inComponent: AudioComponent, _ outDesc: UnsafeMutablePointer<AudioComponentDescription>) -> OSStatus {
     outDesc.pointee = component(inComponent).description
     return noErr
 }
 
 /// A kind of unit's name, as Apple's: "Apple: GenericOutput".
+@discardableResult
 public func AudioComponentCopyName(_ inComponent: AudioComponent, _ outName: UnsafeMutablePointer<Unmanaged<CFString>?>) -> OSStatus {
     outName.pointee = Unmanaged.passRetained(component(inComponent).name as NSString)
     return noErr
 }
 
+@discardableResult
 public func AudioComponentGetVersion(_ inComponent: AudioComponent, _ outVersion: UnsafeMutablePointer<UInt32>) -> OSStatus {
     outVersion.pointee = component(inComponent).version
     return noErr
 }
 
 /// A unit of a kind, uninitialized.
+@discardableResult
 public func AudioComponentInstanceNew(_ inComponent: AudioComponent, _ outInstance: UnsafeMutablePointer<AudioComponentInstance?>) -> OSStatus {
-    let made = AudioUnitInstance(component(inComponent))
-    _ = Unmanaged.passRetained(made)
-    outInstance.pointee = made.reference
-    return noErr
+    switch component(inComponent).makeInstance() {
+    case .success(let made):
+        outInstance.pointee = made.reference
+        return noErr
+    case .failure(let error):
+        outInstance.pointee = nil
+        return error.status
+    }
 }
 
 /// Ends a unit, stopping it first.
 @discardableResult
 public func AudioComponentInstanceDispose(_ inInstance: AudioComponentInstance) -> OSStatus {
     unit(inInstance).dispose()
-    return noErr
 }
 
+@discardableResult
 public func AudioComponentInstanceGetComponent(_ inInstance: AudioComponentInstance) -> AudioComponent {
     unit(inInstance).component.reference
 }
 
 /// Gets a unit ready to render: `kAudioUnitErr_FormatNotSupported` if it
 /// can't convert its input to its output.
+@discardableResult
 public func AudioUnitInitialize(_ inUnit: AudioUnit) -> OSStatus {
     unit(inUnit).initialize()
 }
@@ -603,6 +824,7 @@ public func AudioUnitUninitialize(_ inUnit: AudioUnit) -> OSStatus {
 }
 
 /// The bytes a property takes, and whether it can be set.
+@discardableResult
 public func AudioUnitGetPropertyInfo(
     _ inUnit: AudioUnit,
     _ inID: AudioUnitPropertyID,
@@ -611,15 +833,12 @@ public func AudioUnitGetPropertyInfo(
     _ outDataSize: UnsafeMutablePointer<UInt32>?,
     _ outWritable: UnsafeMutablePointer<DarwinBoolean>?
 ) -> OSStatus {
-    let (status, bytes, writable) = unit(inUnit).property(inID, inScope, inElement)
-    guard status == noErr else { return status }
-    outDataSize?.pointee = UInt32(bytes.count)
-    outWritable?.pointee = DarwinBoolean(writable)
-    return noErr
+    unit(inUnit).propertyInfo(inID, inScope, inElement, outDataSize, outWritable)
 }
 
 /// A property's value: `kAudioUnitErr_InvalidPropertyValue` if it doesn't
 /// fit, and the size it took.
+@discardableResult
 public func AudioUnitGetProperty(
     _ inUnit: AudioUnit,
     _ inID: AudioUnitPropertyID,
@@ -628,13 +847,7 @@ public func AudioUnitGetProperty(
     _ outData: UnsafeMutableRawPointer,
     _ ioDataSize: UnsafeMutablePointer<UInt32>
 ) -> OSStatus {
-    guard inID != kAudioUnitProperty_SetRenderCallback else { return kAudioUnitErr_InvalidProperty }
-    let (status, bytes, _) = unit(inUnit).property(inID, inScope, inElement)
-    guard status == noErr else { return status }
-    guard Int(ioDataSize.pointee) >= bytes.count else { return kAudioUnitErr_InvalidPropertyValue }
-    bytes.withUnsafeBytes { outData.copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
-    ioDataSize.pointee = UInt32(bytes.count)
-    return noErr
+    unit(inUnit).getProperty(inID, inScope, inElement, outData, ioDataSize)
 }
 
 @discardableResult
@@ -657,14 +870,12 @@ public func AudioUnitAddPropertyListener(
     _ inProcUserData: UnsafeMutableRawPointer?
 ) -> OSStatus {
     unit(inUnit).addListener(inID, inProc, inProcUserData)
-    return noErr
 }
 
 /// Stops calling the listeners of the property.
 @discardableResult
 public func AudioUnitRemovePropertyListener(_ inUnit: AudioUnit, _ inID: AudioUnitPropertyID, _ inProc: @escaping AudioUnitPropertyListenerProc) -> OSStatus {
     unit(inUnit).removeListener(inID, nil, all: true)
-    return noErr
 }
 
 /// Stops calling a listener of the property with this user data.
@@ -676,23 +887,21 @@ public func AudioUnitRemovePropertyListenerWithUserData(
     _ inProcUserData: UnsafeMutableRawPointer?
 ) -> OSStatus {
     unit(inUnit).removeListener(inID, inProcUserData, all: false)
-    return noErr
 }
 
 /// Calls `inProc` before and after each render.
 @discardableResult
 public func AudioUnitAddRenderNotify(_ inUnit: AudioUnit, _ inProc: @escaping AURenderCallback, _ inProcUserData: UnsafeMutableRawPointer?) -> OSStatus {
     unit(inUnit).addNotify(inProc, inProcUserData)
-    return noErr
 }
 
 @discardableResult
 public func AudioUnitRemoveRenderNotify(_ inUnit: AudioUnit, _ inProc: @escaping AURenderCallback, _ inProcUserData: UnsafeMutableRawPointer?) -> OSStatus {
     unit(inUnit).removeNotify(inProcUserData)
-    return noErr
 }
 
 /// A parameter: an output device unit's `kHALOutputParam_Volume`.
+@discardableResult
 public func AudioUnitGetParameter(
     _ inUnit: AudioUnit,
     _ inID: AudioUnitParameterID,
@@ -700,9 +909,7 @@ public func AudioUnitGetParameter(
     _ inElement: AudioUnitElement,
     _ outValue: UnsafeMutablePointer<AudioUnitParameterValue>
 ) -> OSStatus {
-    guard let value = unit(inUnit).parameter(inID, inScope, inElement) else { return kAudioUnitErr_InvalidParameter }
-    outValue.pointee = value
-    return noErr
+    unit(inUnit).getParameter(inID, inScope, inElement, outValue)
 }
 
 @discardableResult
@@ -714,11 +921,12 @@ public func AudioUnitSetParameter(
     _ inValue: AudioUnitParameterValue,
     _ inBufferOffsetInFrames: UInt32
 ) -> OSStatus {
-    unit(inUnit).setParameter(inID, inScope, inElement, inValue)
+    unit(inUnit).setParameter(inID, inScope, inElement, inValue, offset: inBufferOffsetInFrames)
 }
 
 /// Renders `inNumberFrames` frames of output into `ioData`'s buffers, or
 /// buffers of the unit's where they have none.
+@discardableResult
 public func AudioUnitRender(
     _ inUnit: AudioUnit,
     _ ioActionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>?,
@@ -734,14 +942,54 @@ public func AudioUnitRender(
     return unit(inUnit).render(&flags, inTimeStamp, bus: inOutputBusNumber, frames: inNumberFrames, ioData)
 }
 
+/// Sets parameters at places in the next render.
+@discardableResult
+public func AudioUnitScheduleParameters(
+    _ inUnit: AudioUnit,
+    _ inParameterEvent: UnsafePointer<AudioUnitParameterEvent>,
+    _ inNumParamEvents: UInt32
+) -> OSStatus {
+    unit(inUnit).schedule(UnsafeBufferPointer(start: inParameterEvent, count: Int(inNumParamEvents)))
+}
+
+/// Gives an effect `ioData` to change in place. `unimpErr` for the units
+/// that pull their input, as for Apple's.
+@discardableResult
+public func AudioUnitProcess(
+    _ inUnit: AudioUnit,
+    _ ioActionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>?,
+    _ inTimeStamp: UnsafePointer<AudioTimeStamp>,
+    _ inNumberFrames: UInt32,
+    _ ioData: UnsafeMutablePointer<AudioBufferList>
+) -> OSStatus {
+    unit(inUnit).process(ioActionFlags, inTimeStamp, frames: inNumberFrames, ioData)
+}
+
+/// Gives a unit the input of several buses, for its output of several.
+@discardableResult
+public func AudioUnitProcessMultiple(
+    _ inUnit: AudioUnit,
+    _ ioActionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>?,
+    _ inTimeStamp: UnsafePointer<AudioTimeStamp>,
+    _ inNumberFrames: UInt32,
+    _ inNumberInputBufferLists: UInt32,
+    _ inInputBufferLists: UnsafeMutablePointer<UnsafePointer<AudioBufferList>>,
+    _ inNumberOutputBufferLists: UInt32,
+    _ ioOutputBufferLists: UnsafeMutablePointer<UnsafeMutablePointer<AudioBufferList>>
+) -> OSStatus {
+    unit(inUnit).processMultiple(ioActionFlags, inTimeStamp, frames: inNumberFrames, inNumberInputBufferLists, inInputBufferLists,
+                                 inNumberOutputBufferLists, ioOutputBufferLists)
+}
+
 /// Drops what a unit holds, as before a seek.
 @discardableResult
 public func AudioUnitReset(_ inUnit: AudioUnit, _ inScope: AudioUnitScope, _ inElement: AudioUnitElement) -> OSStatus {
-    unit(inUnit).reset()
+    unit(inUnit).reset(inScope, inElement)
 }
 
 /// Starts an output unit: a device's plays what it renders, the generic
 /// output's only says it's running. `unimpErr` for a converter.
+@discardableResult
 public func AudioOutputUnitStart(_ ci: AudioUnit) -> OSStatus {
     unit(ci).start()
 }
