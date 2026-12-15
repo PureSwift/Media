@@ -334,10 +334,14 @@ public struct CVPixelFormatDescription: Sendable, Equatable {
 
         public var fillExtendedPixels: (@Sendable (inout CVMutablePixelBuffer) -> Void)?
 
+        /// How CoreGraphics lays out the pixels, if it can.
+        public var cgBitmapInfo: CGBitmapInfo?
+
         public init(
             blockSize: CVImageSize = .init(width: 1, height: 1), bitsPerBlock: Int, bitsPerComponent: Int? = nil,
             blockAlignment: Dimensions = .init(horizontal: 1, vertical: 1), subsampling: Dimensions = .init(horizontal: 1, vertical: 1),
-            blackBlock: Data? = nil, fillExtendedPixels: (@Sendable (inout CVMutablePixelBuffer) -> Void)? = nil
+            blackBlock: Data? = nil, fillExtendedPixels: (@Sendable (inout CVMutablePixelBuffer) -> Void)? = nil,
+            cgBitmapInfo: CGBitmapInfo? = nil
         ) {
             self.blockSize = blockSize
             self.bitsPerBlock = bitsPerBlock
@@ -346,12 +350,14 @@ public struct CVPixelFormatDescription: Sendable, Equatable {
             self.subsampling = subsampling
             self.blackBlock = blackBlock
             self.fillExtendedPixels = fillExtendedPixels
+            self.cgBitmapInfo = cgBitmapInfo
         }
 
         /// Whether they lay pixels out alike, however edges are filled.
         public static func == (lhs: PixelLayout, rhs: PixelLayout) -> Bool {
             lhs.blockSize == rhs.blockSize && lhs.bitsPerBlock == rhs.bitsPerBlock && lhs.bitsPerComponent == rhs.bitsPerComponent
                 && lhs.blockAlignment == rhs.blockAlignment && lhs.subsampling == rhs.subsampling && lhs.blackBlock == rhs.blackBlock
+                && lhs.cgBitmapInfo == rhs.cgBitmapInfo
         }
 
         fileprivate var items: [String: Any] {
@@ -366,6 +372,7 @@ public struct CVPixelFormatDescription: Sendable, Equatable {
             ]
             if let bitsPerComponent { items[kCVPixelFormatBitsPerComponent as String] = bitsPerComponent as NSNumber }
             if let blackBlock { items[kCVPixelFormatBlackBlock as String] = blackBlock as NSData }
+            if let cgBitmapInfo { items[kCVPixelFormatCGBitmapInfo as String] = NSNumber(value: cgBitmapInfo.rawValue) }
             return items
         }
     }
