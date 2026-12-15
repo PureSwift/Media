@@ -236,7 +236,10 @@ import Testing
         #expect(render(queue, out, at: 130, 100) == ramp(1030..<1100) + ramp(2000..<2030))
         // Once what's queued runs out, it gives what there is.
         #expect(render(queue, out, at: 230, 4096) == ramp(2030..<2100))
-        #expect(log.wait(for: 4) == ["running 1", "buffer 1", "buffer 2", "buffer 3"])
+        // Apple's may tell that it's running after the buffers, when slow.
+        let events = log.wait(for: 4)
+        #expect(events.filter { $0 != "running 1" } == ["buffer 1", "buffer 2", "buffer 3"])
+        #expect(events.count == 4 && events.contains("running 1"))
 
         var time = AudioTimeStamp()
         var discontinuity: DarwinBoolean = true
