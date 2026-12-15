@@ -24,6 +24,9 @@ public class AUAudioUnitBus: NSObject, @unchecked Sendable {
     public fileprivate(set) var busType: AUAudioUnitBusType = .input
     public fileprivate(set) var index = 0
 
+    /// The array it's in, which tells its observers.
+    fileprivate weak var array: AUAudioUnitBusArray?
+
     /// A bus of a version 2 unit: its format is the unit's.
     private let v2: V2Bus?
 
@@ -63,14 +66,14 @@ public class AUAudioUnitBus: NSObject, @unchecked Sendable {
     public func setFormat(_ format: AVAudioFormat) throws {
         if let v2 {
             guard owner?.renderResourcesAllocated != true else { throw audioUnitError(kAudioUnitErr_PropertyNotWritable) }
-            let status = v2.set(kAudioUnitProperty_StreamFormat, format.streamDescription.pointee)
+            let status = changing("format", to: format) { v2.set(kAudioUnitProperty_StreamFormat, format.streamDescription.pointee) }
             guard status == noErr else { throw audioUnitError(status) }
             return
         }
         let (counts, maximum) = lock.withLock { (storedCounts, storedMaximum) }
         guard format.channelCount <= maximum, counts?.contains(where: { $0.uint32Value == format.channelCount }) ?? true,
               owner?.shouldChange(to: format, for: self) ?? true else { throw audioUnitError(kAudioUnitErr_FormatNotSupported) }
-        lock.withLock { storedFormat = format }
+        changing("format", to: format) { lock.withLock { storedFormat = format } }
     }
 
     /// Whether the bus is used: a host enables each input it gives audio
@@ -78,14 +81,16 @@ public class AUAudioUnitBus: NSObject, @unchecked Sendable {
     public var isEnabled: Bool {
         get { lock.withLock { storedIsEnabled } }
         set {
-            lock.withLock { storedIsEnabled = newValue }
-            if v2 != nil { owner?.enable(self, newValue) }
+            changing("enabled", to: newValue) {
+                lock.withLock { storedIsEnabled = newValue }
+                if v2 != nil { owner?.enable(self, newValue) }
+            }
         }
     }
 
     public var name: String? {
         get { lock.withLock { storedName } }
-        set { lock.withLock { storedName = newValue } }
+        set { changing("name", to: newValue) { lock.withLock { storedName = newValue } } }
     }
 
     /// The audio unit whose bus it is, which keeps it.
@@ -96,8 +101,10 @@ public class AUAudioUnitBus: NSObject, @unchecked Sendable {
     public var contextPresentationLatency: TimeInterval {
         get { lock.withLock { storedLatency } }
         set {
-            lock.withLock { storedLatency = newValue }
-            _ = v2?.set(kAudioUnitProperty_PresentationLatency, newValue)
+            changing("contextPresentationLatency", to: newValue) {
+                lock.withLock { storedLatency = newValue }
+                _ = v2?.set(kAudioUnitProperty_PresentationLatency, newValue)
+            }
         }
     }
 
@@ -105,8 +112,10 @@ public class AUAudioUnitBus: NSObject, @unchecked Sendable {
     public var shouldAllocateBuffer: Bool {
         get { v2?.get(kAudioUnitProperty_ShouldAllocateBuffer, UInt32(1)).map { $0 != 0 } ?? lock.withLock { storedAllocates } }
         set {
-            lock.withLock { storedAllocates = newValue }
-            _ = v2?.set(kAudioUnitProperty_ShouldAllocateBuffer, UInt32(newValue ? 1 : 0))
+            changing("shouldAllocateBuffer", to: newValue) {
+                lock.withLock { storedAllocates = newValue }
+                _ = v2?.set(kAudioUnitProperty_ShouldAllocateBuffer, UInt32(newValue ? 1 : 0))
+            }
         }
     }
 
@@ -114,15 +123,41 @@ public class AUAudioUnitBus: NSObject, @unchecked Sendable {
     /// audio unit.
     public var supportedChannelCounts: [NSNumber]? {
         get { lock.withLock { storedCounts } }
-        set { lock.withLock { storedCounts = newValue } }
+        set { changing("supportedChannelCounts", to: newValue) { lock.withLock { storedCounts = newValue } } }
     }
 
     public var maximumChannelCount: AUAudioChannelCount {
         get { lock.withLock { storedMaximum } }
-        set { lock.withLock { storedMaximum = newValue } }
+        set { changing("maximumChannelCount", to: newValue) { lock.withLock { storedMaximum = newValue } } }
     }
 
     public var supportedChannelLayoutTags: [NSNumber]? { nil }
+
+    // MARK: Observing
+
+    /// A property's value by its name, as an observer is told it.
+    fileprivate func value(_ key: String) -> Any? {
+        switch key {
+        case "format": format
+        case "enabled": isEnabled
+        case "name": name
+        case "contextPresentationLatency": contextPresentationLatency
+        case "shouldAllocateBuffer": shouldAllocateBuffer
+        case "supportedChannelCounts": supportedChannelCounts
+        case "maximumChannelCount": maximumChannelCount
+        default: nil
+        }
+    }
+
+    /// Changes a property, telling its observers.
+    private func changing<R>(_ key: String, to new: Any?, _ change: () -> R) -> R {
+        let observations = array?.observations(of: key) ?? []
+        guard !observations.isEmpty else { return change() }
+        let old = value(key)
+        for observation in observations { observation.willChange(self, from: old) }
+        defer { for observation in observations { observation.didChange(self, from: old, to: new) } }
+        return change()
+    }
 }
 
 /// An audio unit's inputs, or its outputs.
@@ -190,15 +225,57 @@ public class AUAudioUnitBusArray: NSObject, @unchecked Sendable {
         makeBusses()
     }
 
+    // MARK: Observing
+
+    /// What observes the busses, the last added first.
+    private var observations: [KeyValueObservation] = []
+
+    fileprivate func observations(of key: String) -> [KeyValueObservation] {
+        lock.withLock { observations.filter { $0.key == key && $0.observer != nil } }
+    }
+
+    /// Has an observer told of a property's changes on every bus, and on
+    /// those that replace them: `format`, `enabled`, `name`,
+    /// `contextPresentationLatency`, `shouldAllocateBuffer`,
+    /// `supportedChannelCounts` or `maximumChannelCount`.
+    ///
+    /// The observer has to be an `NSKeyValueObserver`, which any object is
+    /// on Apple's platforms. It isn't kept.
+    public func addObserver(
+        toAllBusses observer: NSObject, forKeyPath keyPath: String, options: NSKeyValueObservingOptions = [], context: UnsafeMutableRawPointer?
+    ) {
+        let observation = KeyValueObservation(observer: observer, key: keyPath, options: options, context: context)
+        let busses = lock.withLock {
+            observations.removeAll { $0.observer == nil }
+            observations.insert(observation, at: 0)
+            return self.busses
+        }
+        for bus in busses { observation.start(bus, bus.value(keyPath)) }
+    }
+
+    /// Stops what `addObserver` started last, with the same observer, key
+    /// and context.
+    public func removeObserver(fromAllBusses observer: NSObject, forKeyPath keyPath: String, context: UnsafeMutableRawPointer?) {
+        lock.withLock {
+            guard let index = observations.firstIndex(where: { $0.observer === observer && $0.key == keyPath && $0.context == context }) else { return }
+            observations.remove(at: index)
+        }
+    }
+
     /// The audio unit whose busses they are, which keeps them.
     public unowned(unsafe) var ownerAudioUnit: AUAudioUnit { owner! }
 
     /// Gives an audio unit that adds and removes its busses others.
     public func replaceBusses(_ busArray: [AUAudioUnitBus]) {
+        let (before, observations) = lock.withLock { (busses, observations) }
+        for bus in before where !busArray.contains(where: { $0 === bus }) { bus.array = nil }
         for (index, bus) in busArray.enumerated() {
+            let isNew = bus.array !== self
+            bus.array = self
             bus.owner = owner
             bus.busType = busType
             bus.index = index
+            if isNew { for observation in observations { observation.start(bus, bus.value(observation.key)) } }
         }
         lock.withLock { busses = busArray }
     }
