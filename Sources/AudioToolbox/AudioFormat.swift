@@ -324,6 +324,7 @@ private func formatList(_ format: AudioStreamBasicDescription, cookie: [UInt8]) 
 }
 
 /// The size of what's known of a format, or of every format.
+@discardableResult
 public func AudioFormatGetPropertyInfo(
     _ inPropertyID: AudioFormatPropertyID,
     _ inSpecifierSize: UInt32,
@@ -339,6 +340,7 @@ public func AudioFormatGetPropertyInfo(
 /// Copies what's known of a format, the one in `inSpecifier`, into
 /// `outPropertyData`. `kAudioFormatProperty_FormatInfo` fills in what's
 /// missing of the format there already.
+@discardableResult
 public func AudioFormatGetProperty(
     _ inPropertyID: AudioFormatPropertyID,
     _ inSpecifierSize: UInt32,

@@ -11,8 +11,8 @@ any platform Swift does.
 | `AudioCodec` | Decoding coded audio (AAC, Opus, MP3, MP2, FLAC, Vorbis, AC-3, E-AC-3, ALAC) to linear PCM in any layout, rate and channels, encoding PCM, and playing PCM faster or slower at the same pitch, on libavcodec, libswresample and libavfilter. |
 | `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
 | `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
-| `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses; and `SDLAudioRenderer`, which asks a closure for PCM as SDL needs it. |
-| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession` and `VTPixelTransferSession`, `AudioConverter`, `AudioFormat`, `AudioFile` and `ExtAudioFile`, `AudioFileStream`, `AudioQueue` and `AudioUnit`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
+| `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses; `SDLAudioRenderer`, which asks a closure for PCM as SDL needs it; and `SDLAudioRecorder`, which gives one what a device records. |
+| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession`, `VTPixelTransferSession` and `VTPixelRotationSession`, `AudioConverter`, `AudioFormat`, `AudioFile` and `ExtAudioFile`, `AudioFileStream`, `AudioQueue`, `AudioUnit`, `AUGraph` and `AUAudioUnit`, `MusicSequence` and `MusicPlayer`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
 ## MediaCore
 
@@ -184,6 +184,42 @@ let options = Player.Options(videoDecoder: .init(hardware: .vaapi()))
 let player = try Player(url: "movie.mkv", options: options)
 ```
 
+## Apple's names
+
+All that Apple's CoreVideo, VideoToolbox and AudioToolbox declare for Swift
+is declared here on Linux, with the names, types and values of the macOS 27
+SDK. What they take of frameworks that Linux hasn't is declared beside them,
+as much of it as they use:
+
+- CoreGraphics' `CGColorSpace`, `CGBitmapInfo` and `CGImage` say what a
+  picture's colors and pixels are, for `CVImageBufferGetColorSpace` and
+  `VTCreateCGImageFromCVPixelBuffer`. They draw nothing, and a color space
+  has an ICC profile only if it was made from one.
+- An `IOSurface` is this process's memory, which the buffers and textures
+  over it share. Another process can't look it up.
+- OpenGL's contexts are EGL's: a `CGLContextObj` is an `EGLContext`, and a
+  `CVOpenGLTextureCache` is made while one of its display's is current. Its
+  textures are copies of the pictures, where Apple's share their memory;
+  they're rectangles for OpenGL, and 2D for OpenGL ES, as on an iPhone.
+- Metal has no device here. `MTLDevice`, `MTLTexture` and `MTLBuffer` are
+  protocols with what CoreVideo's caches use, for a package that has a
+  device to conform its own to.
+- The busses of an `AUAudioUnitBusArray` are observed by an object that says
+  it's an `NSKeyValueObserver`, as Linux's `NSObject` isn't one.
+- Objective-C's optional members aren't: those of `AUMessageChannel` have
+  defaults that do nothing, and are called without a `?`.
+
+Some of what's declared has nothing to do it here, and says so as Apple's
+does where a Mac can't: `VTFrameProcessor`'s sessions don't start, no component
+has an icon, OpenGL's buffers aren't made, as macOS makes none, and HDR
+metadata and RAW processing sessions aren't made. Each part below says
+where what it does differs.
+
+Swift's enums with C's raw values are a byte here, where C's are four. The
+structures that hold them have C's layout, but one set or got as a property
+by its address should have `MemoryLayout.size(ofValue:)` as its size, not
+4.
+
 ## CoreVideo and CoreMedia
 
 On Linux, sources written against Apple's CoreVideo and CoreMedia compile
@@ -202,19 +238,19 @@ let sample = try CMSampleBuffer(
 )
 ```
 
-A `CVPixelBuffer` holds a `PixelBuffer`, in the formats both have (BGRA,
-gray, NV12, I420 and P010, in video or full range), its rows a multiple of
-64 bytes as Apple's are; its pixels are reached only while it's locked. A
+A `CVPixelBuffer` is made in any format Apple describes, or a program
+registers, laid out as Apple's are, with their extended pixels, alignment
+and planes; in the formats `PixelBuffers` has too (BGRA, gray, NV12, I420
+and P010, in video or full range) it holds a `PixelBuffer`. Its pixels are
+reached only while it's locked. A
 `CMBlockBuffer` joins blocks of memory and references to other buffers
 without copying, and a `CMSampleBuffer` holds one, or a picture, with each
 sample's time and size. As Foundation on Linux has no CoreFoundation types
 that Swift's bridge to, `CFDictionary` and the rest are Foundation's
 classes: `NSDictionary`, `NSString` and the like.
 
-Where they differ from Apple's: a planar buffer's `CVPixelBufferGetBytesPerRow`
-and `GetDataSize` are its first plane's and its planes' together, and its
-base address its first plane's; there are no extended pixels; a buffer made
-with `CVPixelBufferCreateWithBytes` can't be planar; the array of a sample
+A `CVDisplayLink` calls back for each picture by the host's clock, as
+there's no display's to ask. Where they differ from Apple's: the array of a sample
 buffer's attachments that `CMSampleBufferGetSampleAttachmentsArray` gives
 is a copy, so changes go through `sampleAttachments`; and an audio format
 description doesn't keep a channel layout.
@@ -319,6 +355,12 @@ transfer function, ICC profile, clean aperture and pixel aspect ratio, and
 the downsampling mode, are kept as properties but not applied; and it
 scales bilinearly, so edges between colors come out a little softer.
 
+A `VTPixelRotationSession` turns and flips pictures as its properties say,
+but not those of the packed 4:2:2 formats that share color between pixels;
+a `VTMotionEstimationSession` finds where each block of a picture came from
+in another; and a `VTMultiPassStorage` has a `VTCompressionSession` encode
+in several passes, each learning from the last.
+
 ## AudioToolbox
 
 On Linux, an `AudioConverter` converts audio from one stream description
@@ -391,7 +433,15 @@ As with Apple's:
   Apple's encoder writes them, the peak rate unsaid, and Apple's reads it
   back frame for frame; this reads Apple's.
 
-Where it differs from Apple's: it writes MP3, ADTS, FLAC and the like not
+A program's own chunks are kept in WAVE, AIFF and CAF files
+(`AudioFileSetUserData`), a file can be read and written through functions
+(`AudioFileOpenWithCallbacks`), and `AudioFileGetGlobalInfo` says which
+types, extensions and formats there are. A WAVE, AIFF or CAF file with
+chunks this doesn't know is written to without losing them.
+
+Where it differs from Apple's: the chunks a file is read by, such as its
+format, can't be set as a program's own, which spoils a file with Apple's;
+it writes MP3, ADTS, FLAC and the like not
 at all, and linear PCM in an MPEG-4 not; it opens an MPEG-4 to read only;
 and an M4A's audio starts at 4096 bytes, where Apple's leaves more room.
 
@@ -457,8 +507,11 @@ Apple's:
 - `AudioQueueOfflineRender` renders what's queued into a buffer instead,
   in any format of PCM, and gives what there is when that runs out.
 
-Where it differs from Apple's: it only plays, with no queues that record,
-nor processing taps; the play rate, pitch and pan are kept but not applied; a
+`AudioQueueNewInput` makes a queue that records instead, from SDL's default
+device, and `AudioQueueProcessingTapNew` has a function hear or change what
+a queue plays.
+
+Where it differs from Apple's: the play rate, pitch and pan are kept but not applied; a
 volume is heard as between 0 and 1; buffers of coded audio aren't
 trimmed; and pausing, resetting or stopping a queue that renders offline
 does as it would playing, where Apple's varies.
@@ -487,9 +540,56 @@ AudioOutputUnitStart(unit!)
 
 As with Apple's, the callback renders straight into the caller's buffers
 when nothing converts, and is asked for as many frames as the output's
-make at the input's rate. Where it differs: there are no other units, such
-as mixers, effects or `RemoteIO`, nor input from a device, connections
-between units, or choice of device.
+make at the input's rate. Units connect to each other, by themselves or in
+an `AUGraph`. Where it differs: there are no other units of Apple's, such as
+mixers, effects, instruments or `RemoteIO`, nor a choice of device.
+
+A program's own units are found beside them once registered, whether made
+of C functions, with `AudioComponentRegister`, or a subclass of
+`AUAudioUnit`:
+
+```swift
+AUAudioUnit.registerSubclass(Echo.self, as: description, name: "Demo: Echo", version: 1)
+let unit = try AUAudioUnit(componentDescription: description)
+unit.parameterTree?.parameter(withAddress: 0)?.value = 0.5
+try unit.allocateRenderResources()
+let render = unit.renderBlock
+```
+
+An `AUAudioUnit` of any component has its parameters, busses, presets and
+state, and hears of what's scheduled, as Apple's. Codecs (`AudioCodec`) and
+file types (`AudioFileComponent`) are called through their components too,
+for those a program registers; there are none built in. Where they differ
+from Apple's: `AUAudioUnit(componentDescription:options:)`, with its
+options given, always makes a plain `AUAudioUnit` that works the unit, and
+not the subclass that was registered.
+
+### Music
+
+A `MusicSequence` holds tracks of notes and other events, edits them, and
+reads and writes standard MIDI files; a `MusicPlayer` plays it, to the units
+of an `AUGraph` or a program's callback:
+
+```swift
+var sequence: MusicSequence?
+NewMusicSequence(&sequence)
+MusicSequenceFileLoad(sequence!, url as CFURL, .midiType, [])
+var player: MusicPlayer?
+NewMusicPlayer(&player)
+MusicPlayerSetSequence(player!, sequence)
+MusicPlayerStart(player!)
+```
+
+A `CAClock` tells beats, bars, seconds and SMPTE times from each other as it
+runs, and follows MIDI clock and time code given to it. Sound banks (DLS
+and SoundFont) are read for their instruments. Where they differ from
+Apple's: with no instrument built in, a sequence without a graph of a
+program's own is silent; there are no MIDI endpoints to play to or follow;
+and a clock's tempo map applies past its first entry, where Apple's clock
+goes by that alone.
+
+System sounds (`AudioServicesPlaySystemSound`) play through SDL, the alert
+the desktop's own where it's installed.
 
 ## AVKit
 

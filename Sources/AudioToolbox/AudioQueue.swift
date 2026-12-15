@@ -17,6 +17,8 @@ final class AudioQueue: @unchecked Sendable {
     enum Callback {
         case function(AudioQueueOutputCallback, UnsafeMutableRawPointer?)
         case block(AudioQueueOutputCallbackBlock)
+        case input(AudioQueueInputCallback, UnsafeMutableRawPointer?)
+        case inputBlock(AudioQueueInputCallbackBlock)
     }
 
     /// Where callbacks are made.
@@ -47,7 +49,8 @@ final class AudioQueue: @unchecked Sendable {
     private let pcm: PCMFormat?
     private let callback: Callback
     private let delivery: Delivery
-    private let lock = NSLock()
+    /// Taken again by what a tap's callback calls.
+    private let lock = NSRecursiveLock()
 
     private var allocated: Set<AudioQueueBufferRef> = []
     private var queued: [Entry] = []
@@ -67,6 +70,21 @@ final class AudioQueue: @unchecked Sendable {
     private var renderer: SDLAudioRenderer?
 
     /// Started, and not stopped since.
+    // Recording.
+    private var recorder: SDLAudioRecorder?
+    /// What's come from the device, not yet converted.
+    private var captured: [Float] = []
+    private var capturedRead = 0
+    private var capturedFrames: Int64 = 0
+    private var recordedPackets: Int64 = 0
+    /// The packets in the buffer being filled, and when it started.
+    private var filling: [AudioStreamPacketDescription] = []
+    private var fillingStart = AudioTimeStamp()
+    private var recorded: [Recorded] = []
+
+    private(set) var tap: AudioQueueTap?
+    private var tappedFrames: Int64 = 0
+
     private var isStarted = false
     private var isPaused = false
     /// What `kAudioQueueProperty_IsRunning` says.
@@ -114,6 +132,14 @@ final class AudioQueue: @unchecked Sendable {
     /// A queue for audio of `format`: `kAudio_ParamError` for a description
     /// without a rate, channels or format, and
     /// `kAudioConverterErr_FormatNotSupported` for audio it can't play.
+    /// Whether it records, rather than plays.
+    var isInput: Bool {
+        switch callback {
+        case .function, .block: false
+        case .input, .inputBlock: true
+        }
+    }
+
     static func make(_ format: AudioStreamBasicDescription, callback: Callback, delivery: Delivery) -> (OSStatus, AudioQueue?) {
         guard format.mSampleRate > 0, format.mChannelsPerFrame > 0, format.mFormatID != 0 else { return (kAudio_ParamError, nil) }
         if format.mFormatID == kAudioFormatLinearPCM {
@@ -124,6 +150,13 @@ final class AudioQueue: @unchecked Sendable {
         }
         let queue = AudioQueue(format: format, callback: callback, delivery: delivery)
         return (noErr, queue)
+    }
+
+    /// A queue that records: retained, as its reference is.
+    static func makeInput(_ format: AudioStreamBasicDescription, callback: Callback, delivery: Delivery) -> AudioQueue {
+        let queue = AudioQueue(format: format, callback: callback, delivery: delivery)
+        _ = Unmanaged.passRetained(queue)
+        return queue
     }
 
     // MARK: Buffers
@@ -171,6 +204,10 @@ final class AudioQueue: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard allocated.contains(buffer) else { return kAudioQueueErr_InvalidBuffer }
+        if isInput {
+            queued.append(Entry(buffer: buffer, descriptions: [], next: 0, end: 0))
+            return noErr
+        }
         let size = Int(buffer.pointee.mAudioDataByteSize)
         guard size > 0 else { return kAudioQueueErr_BufferEmpty }
         guard size <= Int(buffer.pointee.mAudioDataBytesCapacity) else { return kAudio_ParamError }
@@ -313,6 +350,9 @@ final class AudioQueue: @unchecked Sendable {
             played.append(head.buffer)
             queued.removeFirst()
         }
+        // Before the volume wherever the tap is, as Apple's: that's not one
+        // of the effects.
+        if tap != nil { produced = tapped(out, produced, ended: ended) }
         let volume = min(max(parameters[kAudioQueueParam_Volume] ?? 1, 0), 1)
         if volume != 1 {
             for index in 0..<(produced * channels) { out[index] *= volume }
@@ -366,6 +406,7 @@ final class AudioQueue: @unchecked Sendable {
         if isPaused {
             isPaused = false
             renderer?.isPaused = false
+            recorder?.isPaused = false
             lock.unlock()
             return noErr
         }
@@ -373,6 +414,12 @@ final class AudioQueue: @unchecked Sendable {
             renderRate = format.mSampleRate
             renderChannels = Int(format.mChannelsPerFrame)
             renderFormat = Self.float(rate: renderRate, channels: renderChannels)
+        }
+        if isInput {
+            let status = startRecording()
+            lock.unlock()
+            if status == noErr { notify(kAudioQueueProperty_IsRunning) }
+            return status
         }
         let prepared = prepare()
         guard prepared == noErr else {
@@ -408,6 +455,7 @@ final class AudioQueue: @unchecked Sendable {
             guard isStarted else { return }
             isPaused = true
             renderer?.isPaused = true
+            recorder?.isPaused = true
         }
         return noErr
     }
@@ -418,7 +466,7 @@ final class AudioQueue: @unchecked Sendable {
             lock.unlock()
             return noErr
         }
-        if !immediately, !isPaused {
+        if !immediately, !isPaused, !isInput {
             isDraining = true
             stopsWhenDrained = true
             lock.unlock()
@@ -434,9 +482,13 @@ final class AudioQueue: @unchecked Sendable {
         lock.lock()
         let renderer = renderer
         self.renderer = nil
+        let recorder = recorder
+        self.recorder = nil
         lock.unlock()
         renderer?.close()
+        recorder?.close()
         lock.lock()
+        let recordings = isInput ? finishRecording() : []
         let buffers = takePlayed() + queued.map(\.buffer)
         queued.removeAll()
         if let converter { AudioConverterReset(converter) }
@@ -447,6 +499,7 @@ final class AudioQueue: @unchecked Sendable {
         let wasRunning = isRunning
         isRunning = false
         lock.unlock()
+        if !recordings.isEmpty { now { self.call(recordings) } }
         deliverNow(buffers, notifying: wasRunning)
     }
 
@@ -492,7 +545,7 @@ final class AudioQueue: @unchecked Sendable {
     func dispose(immediately: Bool = true) {
         if !immediately {
             lock.lock()
-            if isStarted, !isPaused {
+            if isStarted, !isPaused, !isInput {
                 disposesWhenDrained = true
                 isDraining = true
                 stopsWhenDrained = true
@@ -518,7 +571,9 @@ final class AudioQueue: @unchecked Sendable {
         defer { lock.unlock() }
         guard isStarted, isRunning else { return kAudioQueueErr_InvalidRunState }
         var stamp = AudioTimeStamp()
-        if let renderer {
+        if isInput {
+            stamp.mSampleTime = Double(capturedFrames)
+        } else if let renderer {
             stamp.mSampleTime = Double(renderer.playedFrames)
         } else {
             stamp.mSampleTime = lastRenderTime * format.mSampleRate / renderRate
@@ -678,6 +733,7 @@ final class AudioQueue: @unchecked Sendable {
             switch callback {
             case .function(let function, let userData): function(userData, reference, buffer)
             case .block(let block): block(reference, buffer)
+            case .input, .inputBlock: break
             }
         }
     }
@@ -754,6 +810,13 @@ final class AudioQueue: @unchecked Sendable {
         case kAudioQueueDeviceProperty_NumberChannels:
             return (noErr, Self.bytes(UInt32(SDLAudioRenderer.defaultDeviceFormat()?.channels ?? 2)))
         case kAudioQueueProperty_CurrentDevice: return (noErr, Self.bytes(UInt(0)))
+        case kAudioQueueProperty_MagicCookie where isInput:
+            guard prepareRecording() == noErr, let converter, let cookie = AudioConverter.from(converter).compressionCookie() else {
+                return (kAudioQueueErr_InvalidProperty, [])
+            }
+            return (noErr, cookie)
+        case kAudioQueueProperty_MaximumOutputPacketSize where isInput:
+            return (noErr, Self.bytes(maximumPacketSize))
         case kAudioQueueProperty_MagicCookie:
             guard let cookie else { return (kAudioQueueErr_InvalidProperty, []) }
             return (noErr, cookie)
@@ -818,6 +881,214 @@ final class AudioQueue: @unchecked Sendable {
     }
 }
 
+// MARK: - Recording
+
+/// A buffer recorded into, for its callback.
+struct Recorded: @unchecked Sendable {
+    let buffer: AudioQueueBufferRef
+    let start: AudioTimeStamp
+    let descriptions: [AudioStreamPacketDescription]
+}
+
+extension AudioQueue {
+
+    private static let recording: AudioConverterComplexInputDataProc = { _, ioPackets, ioData, _, userData in
+        Unmanaged<AudioQueue>.fromOpaque(userData!).takeUnretainedValue().giveCaptured(ioPackets, ioData)
+    }
+
+    /// Gives the converter what's been captured.
+    private func giveCaptured(_ ioPackets: UnsafeMutablePointer<UInt32>, _ ioData: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
+        let channels = renderChannels
+        let frames = min(Int(ioPackets.pointee), (captured.count - capturedRead) / channels)
+        ioPackets.pointee = UInt32(frames)
+        guard frames > 0 else { return isDraining ? noErr : Self.waiting }
+        captured.withUnsafeMutableBytes {
+            ioData.pointee.mBuffers.mData = $0.baseAddress! + capturedRead * 4
+            ioData.pointee.mBuffers.mDataByteSize = UInt32(frames * channels * 4)
+        }
+        capturedRead += frames * channels
+        return noErr
+    }
+
+    /// The converter from the device's floats to what's recorded.
+    private func prepareRecording() -> OSStatus {
+        guard converter == nil else { return noErr }
+        if pcm?.isInterleaved == false, renderChannels > 1 { return kAudioConverterErr_FormatNotSupported }
+        var input = renderFormat, output = format
+        return AudioConverterNew(&input, &output, &converter) == noErr ? noErr : kAudioQueueErr_CodecNotFound
+    }
+
+    /// The most a packet recorded takes.
+    private var maximumPacketSize: UInt32 {
+        guard format.mBytesPerPacket == 0 else { return format.mBytesPerPacket }
+        guard prepareRecording() == noErr, let converter else { return 0 }
+        var size: UInt32 = 0, count: UInt32 = 4
+        AudioConverterGetProperty(converter, kAudioConverterPropertyMaximumOutputPacketSize, &count, &size)
+        return size
+    }
+
+    private func startRecording() -> OSStatus {
+        let prepared = prepareRecording()
+        guard prepared == noErr else { return prepared }
+        (capturedFrames, recordedPackets, tappedFrames, isDraining) = (0, 0, 0, false)
+        let context = Unmanaged.passUnretained(self)
+        do {
+            recorder = try SDLAudioRecorder(sampleRate: Int(renderRate.rounded()), channels: renderChannels) { samples, frames in
+                context.takeUnretainedValue().record(samples, frames)
+            }
+        } catch {
+            return kAudioQueueErr_CannotStart
+        }
+        isStarted = true
+        isRunning = true
+        recorder?.isPaused = false
+        return noErr
+    }
+
+    /// Takes what the device recorded, on its thread.
+    private func record(_ samples: UnsafeMutablePointer<Float>, _ frames: Int) {
+        lock.lock()
+        var recordings: [Recorded] = []
+        if isStarted, !isPaused {
+            let frames = tapped(samples, frames, ended: false)
+            if isMetering { measure(samples, frames) }
+            captured.removeFirst(capturedRead)
+            capturedRead = 0
+            captured += UnsafeBufferPointer(start: samples, count: frames * renderChannels)
+            capturedFrames += Int64(frames)
+            fill()
+            // What there's no buffer for is lost, but for a second of it.
+            let most = Int(renderRate) * renderChannels
+            if captured.count - capturedRead > most { capturedRead = captured.count - most }
+            swap(&recordings, &recorded)
+        }
+        lock.unlock()
+        if !recordings.isEmpty { later { [recordings] in self.call(recordings) } }
+    }
+
+    /// Converts what's captured into the buffers queued, until it or they
+    /// run out.
+    private func fill() {
+        guard let converter else { return }
+        let packetSize = max(Int(maximumPacketSize), 1)
+        while let head = queued.first {
+            let buffer = head.buffer
+            if filling.isEmpty {
+                buffer.pointee.mAudioDataByteSize = 0
+                var start = AudioTimeStamp()
+                start.mSampleTime = Double(recordedPackets * Int64(max(format.mFramesPerPacket, 1)))
+                start.mHostTime = Self.hostTime()
+                start.mRateScalar = 1
+                start.mFlags = [.sampleTimeValid, .hostTimeValid, .rateScalarValid]
+                fillingStart = start
+            }
+            let used = Int(buffer.pointee.mAudioDataByteSize)
+            let room = (Int(buffer.pointee.mAudioDataBytesCapacity) - used) / packetSize
+            guard room > 0 else {
+                finishBuffer()
+                continue
+            }
+            var packets = UInt32(format.mBytesPerPacket > 0 ? room : 1)
+            var description = AudioStreamPacketDescription()
+            var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                mNumberChannels: UInt32(renderChannels), mDataByteSize: UInt32(Int(buffer.pointee.mAudioDataBytesCapacity) - used),
+                mData: buffer.pointee.mAudioData + used))
+            let context = Unmanaged.passUnretained(self).toOpaque()
+            AudioConverterFillComplexBuffer(converter, Self.recording, context, &packets, &list, &description)
+            guard packets > 0 else { return }
+            if format.mBytesPerPacket > 0 {
+                // Only whether there's anything: they're all alike.
+                filling = [AudioStreamPacketDescription()]
+            } else {
+                description.mStartOffset = Int64(used)
+                filling.append(description)
+            }
+            buffer.pointee.mAudioDataByteSize += list.mBuffers.mDataByteSize
+            recordedPackets += Int64(packets)
+        }
+    }
+
+    private func finishBuffer() {
+        let head = queued.removeFirst()
+        recorded.append(Recorded(buffer: head.buffer, start: fillingStart, descriptions: format.mBytesPerPacket > 0 ? [] : filling))
+        filling = []
+    }
+
+    /// Fills a buffer with what's left, and gives the others back empty.
+    private func finishRecording() -> [Recorded] {
+        isDraining = true
+        fill()
+        while let head = queued.first {
+            if filling.isEmpty { head.buffer.pointee.mAudioDataByteSize = 0 }
+            finishBuffer()
+        }
+        captured = []
+        capturedRead = 0
+        defer { recorded = [] }
+        return recorded
+    }
+
+    private func call(_ recordings: [Recorded]) {
+        let reference = reference
+        for recording in recordings {
+            var start = recording.start
+            recording.descriptions.withUnsafeBufferPointer { descriptions in
+                let list = descriptions.isEmpty ? nil : descriptions.baseAddress
+                switch callback {
+                case .input(let function, let userData):
+                    function(userData, reference, recording.buffer, &start, UInt32(descriptions.count), list)
+                case .inputBlock(let block):
+                    block(reference, recording.buffer, &start, UInt32(descriptions.count), list)
+                case .function, .block: break
+                }
+            }
+        }
+    }
+
+    // MARK: Taps
+
+    /// Has `tap` hear what's played or recorded: one at a time.
+    func setTap(_ tap: AudioQueueTap) -> OSStatus {
+        lock.withLock {
+            guard self.tap == nil else { return kAudioQueueErr_TooManyTaps }
+            self.tap = tap
+            return noErr
+        }
+    }
+
+    func removeTap(_ tap: AudioQueueTap) {
+        lock.withLock { if self.tap === tap { self.tap = nil } }
+    }
+
+    /// What a tap hears: each channel's floats apart.
+    var tapFormat: AudioStreamBasicDescription {
+        lock.withLock {
+            AudioStreamBasicDescription(
+                mSampleRate: renderRate, mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved, mBytesPerPacket: 4,
+                mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: UInt32(renderChannels), mBitsPerChannel: 32, mReserved: 0
+            )
+        }
+    }
+
+    /// Has the tap hear `samples`, or change them: how many it left.
+    private func tapped(_ samples: UnsafeMutablePointer<Float>, _ frames: Int, ended: Bool) -> Int {
+        guard let tap, frames > 0 else { return frames }
+        defer { tappedFrames += Int64(frames) }
+        return tap.process(samples, frames, renderChannels, at: tappedFrames, ended: ended)
+    }
+
+    // MARK: The device's time
+
+    /// Whether a device is keeping time: `kAudioHardwareNotRunningError`
+    /// when stopped, and `unimpErr` offline, without one.
+    var deviceStatus: OSStatus {
+        lock.withLock { !isStarted ? kAudioHardwareNotRunningError : offlineFormat != nil ? -4 : noErr }
+    }
+
+    var deviceRate: Double { renderRate }
+}
+
 /// Buffers handed to the callbacks' thread.
 private struct UncheckedBuffers: @unchecked Sendable {
     let buffers: [AudioQueueBufferRef]
@@ -844,6 +1115,7 @@ private func made(_ result: (OSStatus, AudioQueue?), _ outAQ: UnsafeMutablePoint
 /// A queue that plays audio of `inFormat`, calling `inCallbackProc` back
 /// with each buffer it has played: on `inCallbackRunLoop` in
 /// `inCallbackRunLoopMode`, or a thread of its own when that's nil.
+@discardableResult
 public func AudioQueueNewOutput(
     _ inFormat: UnsafePointer<AudioStreamBasicDescription>,
     _ inCallbackProc: @escaping AudioQueueOutputCallback,
@@ -865,6 +1137,7 @@ public func AudioQueueNewOutput(
 
 /// A queue that plays audio of `inFormat`, calling `inCallbackBlock` back
 /// on `inCallbackDispatchQueue` with each buffer it has played.
+@discardableResult
 public func AudioQueueNewOutputWithDispatchQueue(
     _ outAQ: UnsafeMutablePointer<AudioQueueRef?>,
     _ inFormat: UnsafePointer<AudioStreamBasicDescription>,
@@ -884,6 +1157,7 @@ public func AudioQueueDispose(_ inAQ: AudioQueueRef, _ inImmediate: Bool) -> OSS
 }
 
 /// A buffer of `inBufferByteSize` bytes, zeroed, for the queue.
+@discardableResult
 public func AudioQueueAllocateBuffer(
     _ inAQ: AudioQueueRef,
     _ inBufferByteSize: UInt32,
@@ -896,6 +1170,7 @@ public func AudioQueueAllocateBuffer(
 
 /// A buffer of `inBufferByteSize` bytes and room for
 /// `inNumberPacketDescriptions` packets' descriptions.
+@discardableResult
 public func AudioQueueAllocateBufferWithPacketDescriptions(
     _ inAQ: AudioQueueRef,
     _ inBufferByteSize: UInt32,
@@ -990,6 +1265,7 @@ public func AudioQueueReset(_ inAQ: AudioQueueRef) -> OSStatus {
 }
 
 /// A parameter: `kAudioQueueErr_InvalidParameter` for one there isn't.
+@discardableResult
 public func AudioQueueGetParameter(
     _ inAQ: AudioQueueRef,
     _ inParamID: AudioQueueParameterID,
@@ -1007,6 +1283,7 @@ public func AudioQueueSetParameter(_ inAQ: AudioQueueRef, _ inParamID: AudioQueu
 
 /// A property's value: `kAudioQueueErr_InvalidPropertySize` if it doesn't
 /// fit, and the size it took.
+@discardableResult
 public func AudioQueueGetProperty(
     _ inAQ: AudioQueueRef,
     _ inID: AudioQueuePropertyID,
@@ -1032,6 +1309,7 @@ public func AudioQueueSetProperty(
 }
 
 /// The bytes a property's value takes.
+@discardableResult
 public func AudioQueueGetPropertySize(
     _ inAQ: AudioQueueRef,
     _ inID: AudioQueuePropertyID,
@@ -1067,6 +1345,7 @@ public func AudioQueueRemovePropertyListener(
 }
 
 /// A timeline: here its time never jumps.
+@discardableResult
 public func AudioQueueCreateTimeline(_ inAQ: AudioQueueRef, _ outTimeline: UnsafeMutablePointer<AudioQueueTimelineRef?>) -> OSStatus {
     outTimeline.pointee = AudioQueueTimelineRef(UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1))
     return noErr
@@ -1080,6 +1359,7 @@ public func AudioQueueDisposeTimeline(_ inAQ: AudioQueueRef, _ inTimeline: Audio
 
 /// Where it's playing, in frames of its audio from when it started:
 /// `kAudioQueueErr_InvalidRunState` when it isn't running.
+@discardableResult
 public func AudioQueueGetCurrentTime(
     _ inAQ: AudioQueueRef,
     _ inTimeline: AudioQueueTimelineRef?,
@@ -1092,6 +1372,7 @@ public func AudioQueueGetCurrentTime(
 
 /// Renders to `inFormat` instead of playing, to be asked with
 /// `AudioQueueOfflineRender`; nil plays again. Before it starts.
+@discardableResult
 public func AudioQueueSetOfflineRenderFormat(
     _ inAQ: AudioQueueRef,
     _ inFormat: UnsafePointer<AudioStreamBasicDescription>?,
@@ -1103,6 +1384,7 @@ public func AudioQueueSetOfflineRenderFormat(
 /// Renders up to `inNumberFrames` frames of what's queued into
 /// `ioBuffer`, in the offline format, as of `inTimestamp`: fewer once it
 /// runs out, and silence before it's started.
+@discardableResult
 public func AudioQueueOfflineRender(
     _ inAQ: AudioQueueRef,
     _ inTimestamp: UnsafePointer<AudioTimeStamp>,

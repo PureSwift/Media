@@ -19,6 +19,19 @@ public struct VTEncodeInfoFlags: OptionSet, Hashable, Sendable {
     public static let frameDropped = VTEncodeInfoFlags(rawValue: 1 << 1)
 }
 
+/// How a pass of encoding is begun.
+public struct VTCompressionSessionOptionFlags: OptionSet, Hashable, Sendable {
+
+    public var rawValue: UInt32
+
+    public init(rawValue: UInt32) {
+        self.rawValue = rawValue
+    }
+
+    /// The last pass, whose samples are kept.
+    public static let beginFinalPass = VTCompressionSessionOptionFlags(rawValue: 1 << 0)
+}
+
 /// Where a session's samples go: its refcon, the frame's, how the encode
 /// went, and the sample. Apple's is a C function; here, where a sample
 /// buffer is a Swift class, it's a Swift one, which the same functions and
@@ -103,6 +116,28 @@ public final class VTCompressionSession: @unchecked Sendable {
 
     private var pool: CVPixelBufferPool?
 
+    /// A pass over the pictures, while there's one.
+    private struct Pass {
+        var isFinal: Bool
+        var number: Int
+        /// The streams it has started: each keeps its own statistics.
+        var streams = 0
+        var start: CMTime?
+        var end: CMTime?
+    }
+
+    private var pass: Pass?
+
+    private var passCount = 0
+
+    /// The time ranges for the next pass, in memory the session keeps, as
+    /// Apple's does.
+    private var nextRanges: UnsafeMutableBufferPointer<CMTimeRange>?
+
+    private var storage: VTMultiPassStorage? {
+        properties[kVTCompressionPropertyKey_MultiPassStorage as String] as? VTMultiPassStorage
+    }
+
     private var properties: [String: CFTypeRef] = [
         kVTCompressionPropertyKey_AllowFrameReordering as String: kCFBooleanTrue,
         kVTCompressionPropertyKey_AllowTemporalCompression as String: kCFBooleanTrue,
@@ -127,6 +162,10 @@ public final class VTCompressionSession: @unchecked Sendable {
         outputs.setSpecific(key: Self.outputsKey, value: true)
     }
 
+    deinit {
+        nextRanges?.deallocate()
+    }
+
     /// The encoder, made at a stream's first picture, with the session's
     /// properties and the picture's color.
     private func makeEncoder(timescale: Int32, color: ColorInfo) throws -> VideoEncoder {
@@ -135,13 +174,29 @@ public final class VTCompressionSession: @unchecked Sendable {
         let bitRate = integer(properties[kVTCompressionPropertyKey_AverageBitRate as String]) ?? 0
         var interval = integer(properties[kVTCompressionPropertyKey_MaxKeyFrameInterval as String]) ?? 0
         if boolean(properties[kVTCompressionPropertyKey_AllowTemporalCompression as String]) == false { interval = 1 }
-        let made = try VideoEncoder(settings: VideoEncoder.Settings(
+        var settings = VideoEncoder.Settings(
             codec: .h264, width: width, height: height, pixelFormat: .i420, timescale: timescale, color: color,
             bitRate: bitRate > 0 ? bitRate : nil,
             keyframeInterval: interval > 0 ? interval : nil,
             allowsReordering: boolean(properties[kVTCompressionPropertyKey_AllowFrameReordering as String]) != false && profile != "baseline",
             profile: profile
-        ))
+        )
+        if let pass, let storage, settings.bitRate != nil {
+            let before = storage.statisticsPath(pass: pass.number - 1, stream: pass.streams)
+            let path = storage.statisticsPath(pass: pass.number, stream: pass.streams)
+            let hasBefore = pass.number > 0 && storage.copyStatistics(from: before, to: path)
+            settings.pass = VideoEncoder.Pass(isFirst: !hasBefore, isFinal: pass.isFinal, statisticsPath: path)
+        }
+        self.pass?.streams += 1
+        let made: VideoEncoder
+        do {
+            made = try VideoEncoder(settings: settings)
+        } catch {
+            // Without the pass before's statistics, if they don't suit it.
+            guard settings.pass != nil else { throw error }
+            settings.pass = nil
+            made = try VideoEncoder(settings: settings)
+        }
         encoder = made
         return made
     }
@@ -222,6 +277,11 @@ public final class VTCompressionSession: @unchecked Sendable {
         times.append(presentationTime)
         times.sort()
         infoFlagsOut?.pointee = .asynchronous
+        if pass != nil, presentationTime.isNumeric {
+            let end = duration.isNumeric ? presentationTime + duration : presentationTime
+            pass!.start = min(pass!.start ?? presentationTime, presentationTime)
+            pass!.end = max(pass!.end ?? end, end)
+        }
         do {
             let samples = try encoder.encode(picture, presentationTime: MediaTime(value: time, timescale: encoder.settings.timescale), keyframe: keyframe)
             deliver(samples, from: encoder)
@@ -231,6 +291,63 @@ public final class VTCompressionSession: @unchecked Sendable {
             return kVTVideoEncoderMalfunctionErr
         }
         return noErr
+    }
+
+    /// Refuses buffers that go together, which H.264 has no way to keep,
+    /// as Apple's encoder of it does: the encode is called back with why.
+    fileprivate func encode(_ buffers: [CMTaggedBuffer], handler: @escaping VTCompressionOutputHandler, infoFlagsOut: UnsafeMutablePointer<VTEncodeInfoFlags>?) -> OSStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        infoFlagsOut?.pointee = []
+        guard !isInvalid else { return kVTInvalidSessionErr }
+        guard !buffers.isEmpty, callback == nil else { return kVTParameterErr }
+        let entry = Pending(encoderTime: 0, presentationTime: .invalid, duration: .invalid, output: .handler(handler))
+        emit(entry, status: -12782, flags: [], sample: nil)
+        return noErr
+    }
+
+    // MARK: Passes
+
+    fileprivate func beginPass(isFinal: Bool) -> OSStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isInvalid, storage != nil else { return kVTInvalidSessionErr }
+        guard pass == nil else { return kVTParameterErr }
+        pass = Pass(isFinal: isFinal, number: passCount)
+        return noErr
+    }
+
+    /// Ends a pass once its samples have been given. As with Apple's,
+    /// another is asked for, over all the time encoded, after any but the
+    /// final one.
+    fileprivate func endPass(_ furtherPasses: UnsafeMutablePointer<DarwinBoolean>?) -> OSStatus {
+        do {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !isInvalid, storage != nil else { return kVTInvalidSessionErr }
+            guard pass != nil else { return kVTParameterErr }
+        }
+        _ = completeFrames()
+        lock.lock()
+        defer { lock.unlock() }
+        guard let pass else { return kVTParameterErr }
+        self.pass = nil
+        passCount += 1
+        nextRanges?.deallocate()
+        nextRanges = nil
+        if !pass.isFinal, let start = pass.start, let end = pass.end {
+            nextRanges = .allocate(capacity: 1)
+            nextRanges!.initialize(repeating: CMTimeRange(start: start, duration: end - start))
+        }
+        furtherPasses?.pointee = DarwinBoolean(!pass.isFinal)
+        return noErr
+    }
+
+    fileprivate func timeRangesForNextPass() -> (status: OSStatus, ranges: UnsafeBufferPointer<CMTimeRange>) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isInvalid, storage != nil else { return (kVTInvalidSessionErr, UnsafeBufferPointer(start: nil, count: 0)) }
+        return (noErr, UnsafeBufferPointer(start: nextRanges.map { UnsafePointer($0.baseAddress!) }, count: nextRanges?.count ?? 0))
     }
 
     /// Calls back each sample with the encode of its picture.
@@ -415,6 +532,32 @@ extension VTCompressionSession: VTPropertySession {
         kVTCompressionPropertyKey_ColorPrimaries, kVTCompressionPropertyKey_TransferFunction,
     ].reduce(into: []) { $0.insert($1 as String) }
 
+    /// The properties every session has, and what they may be.
+    nonisolated(unsafe) static let supported: [String: Any] = {
+        var properties: [String: Any] = [:]
+        for key in booleans { properties[key] = describeProperty(type: kVTPropertyType_Boolean) }
+        for key in numbers { properties[key] = describeProperty(type: kVTPropertyType_Number) }
+        for key in strings { properties[key] = describeProperty(type: kVTPropertyType_Enumeration) }
+        func names(_ key: CFString, _ values: [String]) {
+            properties[key as String] = describeProperty(type: kVTPropertyType_Enumeration, values: values)
+        }
+        names(kVTCompressionPropertyKey_YCbCrMatrix, ["ITU_R_709_2", "ITU_R_601_4", "ITU_R_2020"])
+        names(kVTCompressionPropertyKey_ColorPrimaries, ["ITU_R_709_2", "EBU_3213", "SMPTE_C", "ITU_R_2020", "P3_D65"])
+        names(kVTCompressionPropertyKey_TransferFunction, [
+            "ITU_R_709_2", "IEC_sRGB", "ITU_R_2020", "SMPTE_ST_2084_PQ", "ITU_R_2100_HLG",
+        ])
+        properties[kVTCompressionPropertyKey_DataRateLimits as String] = describeProperty()
+        properties[kVTCompressionPropertyKey_MultiPassStorage as String] = describeProperty()
+        properties[kVTCompressionPropertyKey_NumberOfPendingFrames as String] = describeProperty(type: kVTPropertyType_Number, isReadOnly: true)
+        return properties
+    }()
+
+    func copySupportedProperties() -> (status: OSStatus, properties: [String: Any]?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return isInvalid ? (kVTInvalidSessionErr, nil) : (noErr, Self.supported)
+    }
+
     func copyProperty(_ key: String) -> (status: OSStatus, value: CFTypeRef?) {
         lock.lock()
         defer { lock.unlock() }
@@ -422,6 +565,7 @@ extension VTCompressionSession: VTPropertySession {
         if key == kVTCompressionPropertyKey_NumberOfPendingFrames as String {
             return (noErr, NSNumber(value: pending.count))
         }
+        if key == kVTCompressionPropertyKey_MultiPassStorage as String { return (noErr, properties[key]) }
         if key == kVTCompressionPropertyKey_DataRateLimits as String {
             return (noErr, properties[key] ?? NSArray())
         }
@@ -436,7 +580,11 @@ extension VTCompressionSession: VTPropertySession {
         defer { lock.unlock() }
         guard !isInvalid else { return kVTInvalidSessionErr }
         if key == kVTCompressionPropertyKey_NumberOfPendingFrames as String { return kVTPropertyReadOnlyErr }
-        if Self.booleans.contains(key) {
+        if key == kVTCompressionPropertyKey_MultiPassStorage as String {
+            guard let value = value as? VTMultiPassStorage else { return kVTPropertyNotSupportedErr }
+            properties[key] = value
+            passCount = 0
+        } else if Self.booleans.contains(key) {
             guard let flag = boolean(value) else { return kVTPropertyNotSupportedErr }
             properties[key] = flag ? kCFBooleanTrue : kCFBooleanFalse
         } else if Self.numbers.contains(key) {
@@ -461,6 +609,7 @@ extension VTCompressionSession: VTPropertySession {
 /// A session that encodes `width` by `height` pictures as `codecType`, to
 /// `outputCallback`, or, without one, to each encode's handler:
 /// `kVTCouldNotFindVideoEncoderErr` for a codec other than H.264.
+@discardableResult
 public func VTCompressionSessionCreate(
     allocator: CFAllocator?,
     width: Int32,
@@ -491,12 +640,14 @@ public func VTCompressionSessionInvalidate(_ session: VTCompressionSession) {
     session.invalidate()
 }
 
+@discardableResult
 public func VTCompressionSessionGetTypeID() -> CFTypeID {
     76
 }
 
 /// Encodes a picture shown at `presentationTimeStamp` for `duration`, its
 /// sample to the session's callback with `sourceFrameRefcon`.
+@discardableResult
 public func VTCompressionSessionEncodeFrame(
     _ session: VTCompressionSession,
     imageBuffer: CVImageBuffer,
@@ -514,6 +665,7 @@ public func VTCompressionSessionEncodeFrame(
 
 /// Encodes a picture, its sample to `outputHandler`, in a session made
 /// without a callback.
+@discardableResult
 public func VTCompressionSessionEncodeFrame(
     _ session: VTCompressionSession,
     imageBuffer: CVImageBuffer,
@@ -529,19 +681,80 @@ public func VTCompressionSessionEncodeFrame(
     )
 }
 
+/// Encodes pictures that go together, such as two eyes', in a session made
+/// without a callback. H.264, all there is here, has no way to keep them:
+/// `outputHandler` is given the error Apple's encoder of it gives.
+@discardableResult
+public func VTCompressionSessionEncodeMultiImageFrame(
+    _ session: VTCompressionSession,
+    taggedBuffers: [CMTaggedBuffer],
+    presentationTimeStamp: CMTime,
+    duration: CMTime,
+    frameProperties: CFDictionary?,
+    infoFlagsOut: UnsafeMutablePointer<VTEncodeInfoFlags>?,
+    outputHandler: @escaping VTCompressionOutputHandler
+) -> OSStatus {
+    session.encode(taggedBuffers, handler: outputHandler, infoFlagsOut: infoFlagsOut)
+}
+
+/// Whether two eyes' pictures can be encoded as one HEVC stream: not here.
+@discardableResult
+public func VTIsStereoMVHEVCEncodeSupported() -> Bool {
+    false
+}
+
+/// Begins a pass over the pictures, in a session with a
+/// `MultiPassStorage`; each ends with `VTCompressionSessionEndPass`. With
+/// an average bit rate, a pass spends it by what the one before learnt.
+@discardableResult
+public func VTCompressionSessionBeginPass(
+    _ session: VTCompressionSession,
+    flags beginPassFlags: VTCompressionSessionOptionFlags,
+    _ reserved: UnsafeMutablePointer<UInt32>?
+) -> OSStatus {
+    session.beginPass(isFinal: beginPassFlags.contains(.beginFinalPass))
+}
+
+/// Ends a pass, and says whether another would do better.
+@discardableResult
+public func VTCompressionSessionEndPass(
+    _ session: VTCompressionSession,
+    furtherPassesRequestedOut: UnsafeMutablePointer<DarwinBoolean>?,
+    _ reserved: UnsafeMutablePointer<UInt32>?
+) -> OSStatus {
+    session.endPass(furtherPassesRequestedOut)
+}
+
+/// The times whose pictures the next pass wants, which the session keeps
+/// until the pass after it ends.
+@discardableResult
+public func VTCompressionSessionGetTimeRangesForNextPass(
+    _ session: VTCompressionSession,
+    timeRangeCountOut: UnsafeMutablePointer<CMItemCount>,
+    timeRangeArrayOut: UnsafeMutablePointer<UnsafePointer<CMTimeRange>?>
+) -> OSStatus {
+    let (status, ranges) = session.timeRangesForNextPass()
+    timeRangeCountOut.pointee = ranges.count
+    timeRangeArrayOut.pointee = ranges.baseAddress
+    return status
+}
+
 /// Gives every sample held back, and waits for them to be called back.
 /// Here it gives them all, whatever the time.
+@discardableResult
 public func VTCompressionSessionCompleteFrames(_ session: VTCompressionSession, untilPresentationTimeStamp completeUntilPresentationTimeStamp: CMTime) -> OSStatus {
     session.completeFrames()
 }
 
 /// Readies the session for its first picture.
+@discardableResult
 public func VTCompressionSessionPrepareToEncodeFrames(_ session: VTCompressionSession) -> OSStatus {
     session.prepare()
 }
 
 /// A pool of the pixel buffers the session takes best: bi-planar 4:2:0 in
 /// video range at its size, or the format its attributes ask for.
+@discardableResult
 public func VTCompressionSessionGetPixelBufferPool(_ session: VTCompressionSession) -> CVPixelBufferPool? {
     session.pixelBufferPool()
 }

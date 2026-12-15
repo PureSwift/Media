@@ -74,6 +74,28 @@ public typealias VTDecompressionOutputHandler = (
     _ presentationDuration: CMTime
 ) -> Void
 
+/// Where a session's pictures that go together go, as those of two eyes.
+/// None do here: there's no decoder of them.
+public typealias VTDecompressionOutputMultiImageCallback = (
+    _ decompressionOutputRefCon: UnsafeMutableRawPointer?,
+    _ sourceFrameRefCon: UnsafeMutableRawPointer?,
+    _ status: OSStatus,
+    _ infoFlags: VTDecodeInfoFlags,
+    _ taggedBufferGroup: __CMTaggedBufferGroup?,
+    _ presentationTimeStamp: CMTime,
+    _ presentationDuration: CMTime
+) -> Void
+
+/// Where one decode's picture goes, or its pictures that go together.
+public typealias VTDecompressionMultiImageCapableOutputHandler = @Sendable (
+    _ status: OSStatus,
+    _ infoFlags: VTDecodeInfoFlags,
+    _ imageBuffer: CVImageBuffer?,
+    _ taggedBufferGroup: __CMTaggedBufferGroup?,
+    _ presentationTimeStamp: CMTime,
+    _ presentationDuration: CMTime
+) -> Void
+
 // MARK: Session
 
 /// Decodes a track's samples to pixel buffers, on this package's
@@ -395,6 +417,20 @@ public final class VTDecompressionSession: @unchecked Sendable {
 
 extension VTDecompressionSession: VTPropertySession {
 
+    func copySupportedProperties() -> (status: OSStatus, properties: [String: Any]?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isInvalid else { return (kVTInvalidSessionErr, nil) }
+        return (noErr, [
+            kVTDecompressionPropertyKey_RealTime as String: describeProperty(type: kVTPropertyType_Boolean),
+            kVTDecompressionPropertyKey_ThreadCount as String: describeProperty(type: kVTPropertyType_Number),
+            kVTDecompressionPropertyKey_OutputPoolRequestedMinimumBufferCount as String: describeProperty(type: kVTPropertyType_Number),
+            kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder as String:
+                describeProperty(type: kVTPropertyType_Boolean, isReadOnly: true),
+            kVTDecompressionPropertyKey_PixelBufferPool as String: describeProperty(isReadOnly: true),
+        ])
+    }
+
     func copyProperty(_ key: String) -> (status: OSStatus, value: CFTypeRef?) {
         lock.lock()
         defer { lock.unlock() }
@@ -443,6 +479,7 @@ extension VTDecompressionSession: VTPropertySession {
 /// A session that decodes samples described by `videoFormatDescription`,
 /// to `outputCallback`, or, without one, to each decode's handler:
 /// `kVTCouldNotFindVideoDecoderErr` for a codec libavcodec can't decode.
+@discardableResult
 public func VTDecompressionSessionCreate(
     allocator: CFAllocator?,
     formatDescription videoFormatDescription: CMVideoFormatDescription,
@@ -472,17 +509,34 @@ public func VTDecompressionSessionCreate(
     return noErr
 }
 
+/// A session without a callback, which decodes to each decode's handler.
+@discardableResult
+public func VTDecompressionSessionCreate(
+    allocator: CFAllocator?,
+    formatDescription videoFormatDescription: CMVideoFormatDescription,
+    decoderSpecification videoDecoderSpecification: CFDictionary?,
+    imageBufferAttributes destinationImageBufferAttributes: CFDictionary?,
+    decompressionSessionOut: UnsafeMutablePointer<VTDecompressionSession?>
+) -> OSStatus {
+    VTDecompressionSessionCreate(
+        allocator: allocator, formatDescription: videoFormatDescription, decoderSpecification: videoDecoderSpecification,
+        imageBufferAttributes: destinationImageBufferAttributes, outputCallback: nil, decompressionSessionOut: decompressionSessionOut
+    )
+}
+
 /// Ends a session: it decodes no more.
 public func VTDecompressionSessionInvalidate(_ session: VTDecompressionSession) {
     session.invalidate()
 }
 
+@discardableResult
 public func VTDecompressionSessionGetTypeID() -> CFTypeID {
     75
 }
 
 /// Decodes a sample buffer's samples, each picture to the session's
 /// callback with `sourceFrameRefCon`.
+@discardableResult
 public func VTDecompressionSessionDecodeFrame(
     _ session: VTDecompressionSession,
     sampleBuffer: CMSampleBuffer,
@@ -495,6 +549,7 @@ public func VTDecompressionSessionDecodeFrame(
 
 /// Decodes a sample buffer's samples, each picture to `outputHandler`, in
 /// a session made without a callback.
+@discardableResult
 public func VTDecompressionSessionDecodeFrame(
     _ session: VTDecompressionSession,
     sampleBuffer: CMSampleBuffer,
@@ -505,24 +560,79 @@ public func VTDecompressionSessionDecodeFrame(
     session.decode(sampleBuffer, flags: decodeFlags, output: .handler(outputHandler), infoFlagsOut: infoFlagsOut)
 }
 
+/// Decodes a sample buffer's samples to the session's callback, with
+/// options for the decoder. Those Apple names are for its RAW and HEVC
+/// decoders, so they change nothing here.
+@discardableResult
+public func VTDecompressionSessionDecodeFrame(
+    _ session: VTDecompressionSession,
+    sampleBuffer: CMSampleBuffer,
+    flags decodeFlags: VTDecodeFrameFlags,
+    frameOptions: CFDictionary?,
+    frameRefcon sourceFrameRefCon: UnsafeMutableRawPointer?,
+    infoFlagsOut: UnsafeMutablePointer<VTDecodeInfoFlags>?
+) -> OSStatus {
+    session.decode(sampleBuffer, flags: decodeFlags, output: .callback(sourceFrameRefCon: sourceFrameRefCon), infoFlagsOut: infoFlagsOut)
+}
+
+/// Decodes a sample buffer's samples to `outputHandler`, with options for
+/// the decoder, which change nothing here.
+@discardableResult
+public func VTDecompressionSessionDecodeFrame(
+    _ session: VTDecompressionSession,
+    sampleBuffer: CMSampleBuffer,
+    flags decodeFlags: VTDecodeFrameFlags,
+    frameOptions: CFDictionary?,
+    infoFlagsOut: UnsafeMutablePointer<VTDecodeInfoFlags>?,
+    outputHandler: @escaping VTDecompressionOutputHandler
+) -> OSStatus {
+    session.decode(sampleBuffer, flags: decodeFlags, output: .handler(outputHandler), infoFlagsOut: infoFlagsOut)
+}
+
+/// Decodes a sample buffer's samples to a handler that can take pictures
+/// that go together. There are never any here.
+@discardableResult
+public func VTDecompressionSessionDecodeFrame(
+    _ session: VTDecompressionSession,
+    sampleBuffer: CMSampleBuffer,
+    flags decodeFlags: VTDecodeFrameFlags,
+    infoFlagsOut: UnsafeMutablePointer<VTDecodeInfoFlags>?,
+    completionHandler: @escaping @Sendable (
+        _ status: OSStatus,
+        _ infoFlags: VTDecodeInfoFlags,
+        _ imageBuffer: CVImageBuffer?,
+        _ taggedBuffers: [CMTaggedBuffer]?,
+        _ presentationTimeStamp: CMTime,
+        _ presentationDuration: CMTime
+    ) -> Void
+) -> OSStatus {
+    session.decode(sampleBuffer, flags: decodeFlags, output: .handler { status, flags, image, time, duration in
+        completionHandler(status, flags, image, nil, time, duration)
+    }, infoFlagsOut: infoFlagsOut)
+}
+
 /// Calls back the pictures the decoder holds back.
+@discardableResult
 public func VTDecompressionSessionFinishDelayedFrames(_ session: VTDecompressionSession) -> OSStatus {
     session.finishDelayedFrames()
 }
 
 /// Calls back every picture still to come: decodes are never
 /// asynchronous here, so those held back.
+@discardableResult
 public func VTDecompressionSessionWaitForAsynchronousFrames(_ session: VTDecompressionSession) -> OSStatus {
     session.finishDelayedFrames()
 }
 
 /// Whether the session can go on to samples `newFormatDesc` describes:
 /// the same codec and size.
+@discardableResult
 public func VTDecompressionSessionCanAcceptFormatDescription(_ session: VTDecompressionSession, formatDescription newFormatDesc: CMFormatDescription) -> Bool {
     session.canAccept(newFormatDesc)
 }
 
 /// A black picture in the format and size the session gives.
+@discardableResult
 public func VTDecompressionSessionCopyBlackPixelBuffer(_ session: VTDecompressionSession, pixelBufferOut: UnsafeMutablePointer<CVPixelBuffer?>) -> OSStatus {
     session.copyBlackPixelBuffer(pixelBufferOut)
 }
@@ -530,9 +640,26 @@ public func VTDecompressionSessionCopyBlackPixelBuffer(_ session: VTDecompressio
 /// Whether the system decodes the codec in hardware: false here, where
 /// sessions decode in software unless their specification asks for
 /// VA-API.
+@discardableResult
 public func VTIsHardwareDecodeSupported(_ codecType: CMVideoCodecType) -> Bool {
     false
 }
+
+/// Whether two eyes' pictures can be decoded from one HEVC stream: not here.
+@discardableResult
+public func VTIsStereoMVHEVCDecodeSupported() -> Bool {
+    false
+}
+
+/// Asks for a decoder the system has apart from those it always has. There
+/// are none here: libavcodec's are always there.
+public func VTRegisterSupplementalVideoDecoderIfAvailable(_ codecType: CMVideoCodecType) {}
+
+/// Asks for the decoders professional video needs, which are always there.
+public func VTRegisterProfessionalVideoWorkflowVideoDecoders() {}
+
+/// Asks for the encoders professional video needs. There are none here.
+public func VTRegisterProfessionalVideoWorkflowVideoEncoders() {}
 
 // MARK: Helpers
 

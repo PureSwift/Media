@@ -23,6 +23,14 @@ public final class SDLAudioRenderer: @unchecked Sendable {
 
     private let given = Atomic<Int>(0)
 
+    private static let loudness = Atomic<UInt32>(Float(1).bitPattern)
+
+    /// How loud every renderer of this program plays, 1 being as it is.
+    public static var volume: Float {
+        get { Float(bitPattern: loudness.load(ordering: .relaxed)) }
+        set { loudness.store(newValue.bitPattern, ordering: .relaxed) }
+    }
+
     /// A renderer on `device`, SDL's default playback device unless told,
     /// paused until `isPaused` is set false.
     public init(sampleRate: Int, channels: Int, device: SDL_AudioDeviceID = SDLAudioOutput.defaultDevice, render: @escaping Render) throws {
@@ -54,6 +62,10 @@ public final class SDLAudioRenderer: @unchecked Sendable {
         if scratch.count < frames * channels { scratch = [Float](repeating: 0, count: frames * channels) }
         scratch.withUnsafeMutableBufferPointer { samples in
             render(samples.baseAddress!, frames)
+            let volume = Self.volume
+            if volume != 1 {
+                for index in 0..<(frames * channels) { samples[index] *= volume }
+            }
             _ = SDL_PutAudioStreamData(stream, samples.baseAddress, Int32(frames * bytesPerFrame))
         }
         given.add(frames, ordering: .relaxed)

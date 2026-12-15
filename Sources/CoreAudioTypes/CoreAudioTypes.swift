@@ -255,3 +255,47 @@ public let kAudioChannelLayoutTag_AAC_7_1 = kAudioChannelLayoutTag_MPEG_7_1_B
 public func AudioChannelLayoutTag_GetNumberOfChannels(_ layoutTag: AudioChannelLayoutTag) -> UInt32 {
     layoutTag & 0xFFFF
 }
+
+/// A codec there is on the system.
+public struct AudioClassDescription: Sendable {
+
+    public var mType: UInt32
+
+    public var mSubType: UInt32
+
+    public var mManufacturer: UInt32
+
+    public init() {
+        self.init(mType: 0, mSubType: 0, mManufacturer: 0)
+    }
+
+    public init(mType: UInt32, mSubType: UInt32, mManufacturer: UInt32) {
+        self.mType = mType
+        self.mSubType = mSubType
+        self.mManufacturer = mManufacturer
+    }
+}
+
+/// What a packet of audio needs decoded before it: whether it can be
+/// decoded alone, and how many packets to decode from such a one first.
+public struct AudioStreamPacketDependencyDescription: Hashable, Sendable {
+
+    public var mIsIndependentlyDecodable: UInt32
+
+    public var mPreRollCount: UInt32
+
+    public var mFlags: UInt32
+
+    public var mReserved: UInt32
+
+    public init() {
+        self.init(mIsIndependentlyDecodable: 0, mPreRollCount: 0, mFlags: 0, mReserved: 0)
+    }
+
+    public init(mIsIndependentlyDecodable: UInt32, mPreRollCount: UInt32, mFlags: UInt32, mReserved: UInt32) {
+        self.mIsIndependentlyDecodable = mIsIndependentlyDecodable
+        self.mPreRollCount = mPreRollCount
+        self.mFlags = mFlags
+        self.mReserved = mReserved
+    }
+}

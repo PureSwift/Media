@@ -45,7 +45,13 @@ final class AudioFile {
         let writable = permissions != .readPermission
         let descriptor = Glibc.open(url.path, writable ? O_RDWR : O_RDONLY)
         guard descriptor >= 0 else { return (kAudioFileUnspecifiedError, nil) }
-        let storage = AudioFileStorage(descriptor: descriptor)
+        let (status, file) = open(AudioFileStorage(descriptor: descriptor), permissions)
+        return status == kAudioFileUnsupportedFileTypeError && !writable ? held(url) : (status, file)
+    }
+
+    /// A file of a container that's read in place.
+    static func open(_ storage: AudioFileStorage, _ permissions: AudioFilePermissions) -> (OSStatus, AudioFile?) {
+        let writable = permissions != .readPermission
         var found: (AudioFileTypeID, AudioFileLayout)?
         if let layout = WAVEFile.read(storage) {
             found = (kAudioFileWAVEType, layout)
@@ -56,7 +62,13 @@ final class AudioFile {
         } else if let mpeg4 = MPEG4File.read(storage) {
             found = mpeg4
         }
-        if let (type, layout) = found {
+        if case (let type, var layout)? = found {
+            if writable {
+                // They're written again before the audio.
+                for index in layout.chunks.indices {
+                    layout.chunks[index].bytes = storage.read(at: layout.chunks[index].offset, count: Int(layout.chunks[index].size))
+                }
+            }
             // Written in place: an MPEG-4's movie is rewritten at the end.
             let file = AudioFile(type: type, layout: layout, storage: storage, readable: permissions != .writePermission,
                                  writable: writable && type != kAudioFileM4AType && type != kAudioFileMPEG4Type && type != kAudioFileM4BType)
@@ -64,12 +76,11 @@ final class AudioFile {
             return (noErr, file)
         }
         storage.close()
-        guard !writable else { return (kAudioFileUnsupportedFileTypeError, nil) }
-        return held(url)
+        return (kAudioFileUnsupportedFileTypeError, nil)
     }
 
     /// A file FFmpeg reads, its packets held.
-    private static func held(_ url: URL) -> (OSStatus, AudioFile?) {
+    static func held(_ url: URL) -> (OSStatus, AudioFile?) {
         guard let reader = try? MediaReader(url: url.path),
               let track = reader.tracks.first(where: { if case .audio = $0.format { true } else { false } }),
               case .audio(let audio) = track.format, let format = description(audio) else { return (kAudioFileUnsupportedFileTypeError, nil) }
@@ -95,6 +106,7 @@ final class AudioFile {
         case .aac: kAudioFileAAC_ADTSType
         case .flac: kAudioFileFLACType
         case .ac3: kAudioFileAC3Type
+        case .eac3: fourCharacterCode("ec-3")
         default: fourCharacterCode("Oggf")
         }
         return (noErr, AudioFile(type: type, layout: layout, storage: AudioFileStorage(memory: bytes), readable: true, writable: false))
@@ -154,19 +166,31 @@ final class AudioFile {
     }
 
     static func create(_ url: URL, _ type: AudioFileTypeID, _ format: AudioStreamBasicDescription, _ flags: AudioFileFlags) -> (OSStatus, AudioFile?) {
-        let holds = holds(type, format)
-        guard holds == noErr else { return (holds, nil) }
-        if format.isLinearPCM, PCMFormat(format) == nil || format.isNonInterleaved { return (kAudioFileUnsupportedDataFormatError, nil) }
-        guard format.mChannelsPerFrame > 0, format.mSampleRate > 0 else { return (kAudioFileUnsupportedDataFormatError, nil) }
+        let checked = check(type, format)
+        guard checked == noErr else { return (checked, nil) }
         var options = O_RDWR | O_CREAT | O_TRUNC
         if !flags.contains(.eraseFile) { options |= O_EXCL }
         let descriptor = Glibc.open(url.path, options, 0o644)
         guard descriptor >= 0 else { return (errno == EEXIST ? -48 : kAudioFileUnspecifiedError, nil) }
-        let file = AudioFile(type: type, layout: AudioFileLayout(format: format), storage: AudioFileStorage(descriptor: descriptor),
-                             readable: true, writable: true, aligned: !flags.contains(.dontPageAlignAudioData) || [kAudioFileM4AType, kAudioFileM4BType, kAudioFileMPEG4Type].contains(type))
-        file.layout.dataOffset = Int64(file.header().count)
-        file.storage.write(file.header(), at: 0)
-        return (noErr, file)
+        return (noErr, create(AudioFileStorage(descriptor: descriptor), type, format, flags))
+    }
+
+    /// Whether a file of `type` can be made holding `format`.
+    static func check(_ type: AudioFileTypeID, _ format: AudioStreamBasicDescription) -> OSStatus {
+        let holds = holds(type, format)
+        guard holds == noErr else { return holds }
+        if format.isLinearPCM, PCMFormat(format) == nil || format.isNonInterleaved { return kAudioFileUnsupportedDataFormatError }
+        guard format.mChannelsPerFrame > 0, format.mSampleRate > 0 else { return kAudioFileUnsupportedDataFormatError }
+        return noErr
+    }
+
+    /// A file of a type and format that go together.
+    static func create(_ storage: AudioFileStorage, _ type: AudioFileTypeID, _ format: AudioStreamBasicDescription,
+                       _ flags: AudioFileFlags) -> AudioFile {
+        let aligned = !flags.contains(.dontPageAlignAudioData) || [kAudioFileM4AType, kAudioFileM4BType, kAudioFileMPEG4Type].contains(type)
+        let file = AudioFile(type: type, layout: AudioFileLayout(format: format), storage: storage, readable: true, writable: true, aligned: aligned)
+        file.writeHeader()
+        return file
     }
 
     /// The header, as the file is now.
@@ -179,20 +203,29 @@ final class AudioFile {
         }
     }
 
+    /// Writes the header, moving the audio along if it needs the room.
+    private func writeHeader() {
+        let header = header()
+        if header.count != layout.dataOffset {
+            if layout.byteCount > 0 { storage.move(from: layout.dataOffset, to: Int64(header.count), count: layout.byteCount) }
+            layout.dataOffset = Int64(header.count)
+        }
+        storage.write(header, at: 0)
+    }
+
     /// Finishes a file written: its sizes, and what follows its audio.
     func close() -> OSStatus {
         guard !isClosed else { return noErr }
         isClosed = true
         defer { storage.close() }
-        guard isWritable else { return noErr }
+        return isWritable ? finish() : noErr
+    }
+
+    /// Has the file in storage be as it is now.
+    func finish() -> OSStatus {
+        guard isWritable else { return kAudioFilePermissionsError }
+        writeHeader()
         let end = layout.dataOffset + layout.byteCount
-        let header = header()
-        guard header.count <= layout.dataOffset || layout.byteCount == 0 else { return kAudioFileInvalidChunkError }
-        if header.count != layout.dataOffset {
-            // Only a file without audio moves it.
-            layout.dataOffset = Int64(header.count)
-        }
-        storage.write(header, at: 0)
         var trailer: [UInt8] = []
         switch type {
         case kAudioFileWAVEType, kAudioFileAIFFType, kAudioFileAIFCType:
@@ -361,10 +394,7 @@ final class AudioFile {
             guard hasCookie else { return kAudioFileInvalidChunkError }
             guard isWritable else { return kAudioFilePermissionsError }
             layout.cookie = Array(bytes)
-            if layout.byteCount == 0 {
-                layout.dataOffset = Int64(header().count)
-                storage.write(header(), at: 0)
-            }
+            writeHeader()
             return noErr
         case kAudioFilePropertyPacketTableInfo:
             guard hasPacketTable else { return kAudioFileUnsupportedPropertyError }
@@ -380,6 +410,90 @@ final class AudioFile {
         default:
             return property(id).status == noErr ? kAudioFileOperationNotSupportedError : kAudioFileUnsupportedPropertyError
         }
+    }
+}
+
+// MARK: - User data
+
+extension AudioFile {
+
+    /// Whether the container is of chunks, which a program can add to.
+    private var hasChunks: Bool { [kAudioFileWAVEType, kAudioFileAIFFType, kAudioFileAIFCType, kAudioFileCAFType].contains(type) }
+
+    /// The chunks of `id`: `kAudioFileOperationNotSupportedError` for a
+    /// container without any.
+    func chunks(_ id: UInt32) -> (OSStatus, [AudioFileChunk]) {
+        guard hasChunks else { return (kAudioFileOperationNotSupportedError, []) }
+        let own = layout.chunks.filter { $0.id == id }
+        return (noErr, own.isEmpty ? ownChunk(id).map { [$0] } ?? [] : own)
+    }
+
+    /// One the file's read by, such as its format, that's before its audio.
+    private func ownChunk(_ id: UInt32) -> AudioFileChunk? {
+        let isCAF = type == kAudioFileCAFType
+        var offset: Int64 = isCAF ? 8 : 12
+        let last = isCAF ? 16 : type == kAudioFileWAVEType ? 8 : 16
+        while offset < layout.dataOffset - Int64(last) {
+            let header = storage.read(at: offset, count: isCAF ? 12 : 8)
+            guard let found = header.big(UInt32.self, at: 0),
+                  let size = isCAF ? header.big(Int64.self, at: 4) : type == kAudioFileWAVEType ? header.little(UInt32.self, at: 4).map(Int64.init)
+                      : header.big(UInt32.self, at: 4).map(Int64.init), size >= 0 else { return nil }
+            let start = offset + Int64(header.count)
+            if found == id { return AudioFileChunk(id: id, offset: start, size: size, fileSize: storage.size) }
+            let (next, overflow) = start.addingReportingOverflow(size + (isCAF ? 0 : size & 1))
+            guard !overflow else { return nil }
+            offset = next
+        }
+        return nil
+    }
+
+    func chunk(_ id: UInt32, _ index: UInt32) -> (OSStatus, AudioFileChunk?) {
+        let (status, chunks) = chunks(id)
+        guard status == noErr else { return (status, nil) }
+        guard index < chunks.count else { return (kAudioFileInvalidChunkError, nil) }
+        return (noErr, chunks[Int(index)])
+    }
+
+    /// Reads a chunk from `offset`, as much as `size` holds.
+    func read(_ id: UInt32, _ index: UInt32, at offset: Int64, size: inout UInt32, into buffer: UnsafeMutableRawPointer) -> OSStatus {
+        let (status, chunk) = chunk(id, index)
+        guard let chunk else { return status }
+        guard offset >= 0, offset <= chunk.size else { return kAudioFilePositionError }
+        let count = Int(min(Int64(size), chunk.size - offset))
+        if let bytes = chunk.bytes {
+            bytes.withUnsafeBytes { if count > 0 { buffer.copyMemory(from: $0.baseAddress! + Int(offset), byteCount: count) } }
+            size = UInt32(count)
+        } else {
+            size = UInt32(storage.read(at: chunk.offset + offset, into: buffer, count: count))
+        }
+        return noErr
+    }
+
+    /// Sets a chunk, or adds it after others of its kind. Apple's lets a
+    /// program write over the file's own format; here it's refused.
+    func set(_ id: UInt32, _ index: UInt32, _ bytes: [UInt8]) -> OSStatus {
+        guard hasChunks else { return kAudioFileOperationNotSupportedError }
+        guard isWritable else { return kAudioFilePermissionsError }
+        let places = layout.chunks.indices.filter { layout.chunks[$0].id == id }
+        let chunk = AudioFileChunk(id: id, bytes: bytes)
+        if index < places.count {
+            layout.chunks[places[Int(index)]] = chunk
+        } else {
+            guard ownChunk(id) == nil || !places.isEmpty else { return kAudioFileInvalidChunkError }
+            layout.chunks.append(chunk)
+        }
+        writeHeader()
+        return noErr
+    }
+
+    func remove(_ id: UInt32, _ index: UInt32) -> OSStatus {
+        guard hasChunks else { return kAudioFileOperationNotSupportedError }
+        guard isWritable else { return kAudioFilePermissionsError }
+        let places = layout.chunks.indices.filter { layout.chunks[$0].id == id }
+        guard index < places.count else { return kAudioFileInvalidChunkError }
+        layout.chunks.remove(at: places[Int(index)])
+        writeHeader()
+        return noErr
     }
 }
 
@@ -404,6 +518,7 @@ extension AudioFile {
 
 /// Opens an audio file: `kAudioFileUnsupportedFileTypeError` for one it
 /// doesn't read.
+@discardableResult
 public func AudioFileOpenURL(
     _ inFileRef: CFURL,
     _ inPermissions: AudioFilePermissions,
@@ -421,6 +536,7 @@ public func AudioFileOpenURL(
 
 /// Makes an audio file of `inFileType`, holding `inFormat`:
 /// `kAudioFileUnsupportedDataFormatError` for audio it doesn't hold.
+@discardableResult
 public func AudioFileCreateWithURL(
     _ inFileRef: CFURL,
     _ inFileType: AudioFileTypeID,
@@ -448,6 +564,7 @@ public func AudioFileClose(_ inAudioFile: AudioFileID) -> OSStatus {
 
 /// Reads packets from `inStartingPacket`, as many as `ioNumPackets` says
 /// and `ioNumBytes` hold, and says how many, and their bytes.
+@discardableResult
 public func AudioFileReadPacketData(
     _ inAudioFile: AudioFileID,
     _ inUseCache: Bool,
@@ -463,6 +580,7 @@ public func AudioFileReadPacketData(
 
 /// Reads the audio's bytes from `inStartingByte`: `kAudioFileEndOfFileError`
 /// at its end.
+@discardableResult
 public func AudioFileReadBytes(
     _ inAudioFile: AudioFileID,
     _ inUseCache: Bool,
@@ -475,6 +593,7 @@ public func AudioFileReadBytes(
 
 /// Writes packets at `inStartingPacket`: for linear PCM anywhere up to the
 /// end, for packets that vary, at the end, with their descriptions.
+@discardableResult
 public func AudioFileWritePackets(
     _ inAudioFile: AudioFileID,
     _ inUseCache: Bool,
@@ -488,6 +607,7 @@ public func AudioFileWritePackets(
                                         descriptions: inPacketDescriptions, from: inBuffer)
 }
 
+@discardableResult
 public func AudioFileWriteBytes(
     _ inAudioFile: AudioFileID,
     _ inUseCache: Bool,
@@ -498,6 +618,7 @@ public func AudioFileWriteBytes(
     audioFile(inAudioFile).writeBytes(at: inStartingByte, count: ioNumBytes.pointee, from: inBuffer)
 }
 
+@discardableResult
 public func AudioFileGetPropertyInfo(
     _ inAudioFile: AudioFileID,
     _ inPropertyID: AudioFilePropertyID,
@@ -511,6 +632,7 @@ public func AudioFileGetPropertyInfo(
     return noErr
 }
 
+@discardableResult
 public func AudioFileGetProperty(
     _ inAudioFile: AudioFileID,
     _ inPropertyID: AudioFilePropertyID,
@@ -528,6 +650,7 @@ public func AudioFileGetProperty(
     return noErr
 }
 
+@discardableResult
 public func AudioFileSetProperty(
     _ inAudioFile: AudioFileID,
     _ inPropertyID: AudioFilePropertyID,

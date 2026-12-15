@@ -934,6 +934,7 @@ private func fileStream(_ reference: AudioFileStreamID) -> AudioFileStream {
 
 /// Makes a parser of an audio file's bytes, which calls back with what it
 /// finds. The hint is for a file that doesn't start as its kind does.
+@discardableResult
 public func AudioFileStreamOpen(
     _ inClientData: UnsafeMutableRawPointer?,
     _ inPropertyListenerProc: @escaping AudioFileStream_PropertyListenerProc,
@@ -951,6 +952,7 @@ public func AudioFileStreamOpen(
 
 /// Parses the file's next bytes, calling back with the properties and
 /// packets in them.
+@discardableResult
 public func AudioFileStreamParseBytes(
     _ inAudioFileStream: AudioFileStreamID,
     _ inDataByteSize: UInt32,
@@ -966,6 +968,7 @@ public func AudioFileStreamParseBytes(
 
 /// Moves to a packet: gives the offset, from the audio's start, that the
 /// next bytes parsed are to be from.
+@discardableResult
 public func AudioFileStreamSeek(
     _ inAudioFileStream: AudioFileStreamID,
     _ inPacketOffset: Int64,
@@ -980,6 +983,7 @@ public func AudioFileStreamSeek(
 }
 
 /// A property's size. None can be set.
+@discardableResult
 public func AudioFileStreamGetPropertyInfo(
     _ inAudioFileStream: AudioFileStreamID,
     _ inPropertyID: AudioFileStreamPropertyID,
@@ -1001,6 +1005,7 @@ public func AudioFileStreamGetPropertyInfo(
 
 /// Copies a property into `outPropertyData`, which holds exactly its size,
 /// or for the list of formats, at least.
+@discardableResult
 public func AudioFileStreamGetProperty(
     _ inAudioFileStream: AudioFileStreamID,
     _ inPropertyID: AudioFileStreamPropertyID,
@@ -1017,6 +1022,7 @@ public func AudioFileStreamGetProperty(
 }
 
 /// No property can be set.
+@discardableResult
 public func AudioFileStreamSetProperty(
     _ inAudioFileStream: AudioFileStreamID,
     _ inPropertyID: AudioFileStreamPropertyID,
@@ -1026,6 +1032,7 @@ public func AudioFileStreamSetProperty(
     kAudioFileStreamError_UnsupportedProperty
 }
 
+@discardableResult
 public func AudioFileStreamClose(_ inAudioFileStream: AudioFileStreamID) -> OSStatus {
     let stream = Unmanaged<AudioFileStream>.fromOpaque(UnsafeRawPointer(inAudioFileStream)).takeRetainedValue()
     stream.close()

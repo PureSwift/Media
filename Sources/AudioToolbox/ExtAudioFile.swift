@@ -478,6 +478,7 @@ private func retained(_ file: ExtAudioFile) -> ExtAudioFileRef {
 }
 
 /// Opens a file to read.
+@discardableResult
 public func ExtAudioFileOpenURL(_ inURL: CFURL, _ outExtAudioFile: UnsafeMutablePointer<ExtAudioFileRef?>) -> OSStatus {
     outExtAudioFile.pointee = nil
     let url = inURL as URL
@@ -489,6 +490,7 @@ public func ExtAudioFileOpenURL(_ inURL: CFURL, _ outExtAudioFile: UnsafeMutable
 }
 
 /// Makes a file of `inFileType`, holding `inStreamDesc`, to write.
+@discardableResult
 public func ExtAudioFileCreateWithURL(
     _ inURL: CFURL,
     _ inFileType: AudioFileTypeID,
@@ -507,6 +509,7 @@ public func ExtAudioFileCreateWithURL(
 }
 
 /// Reads or writes an audio file that's open.
+@discardableResult
 public func ExtAudioFileWrapAudioFileID(
     _ inFileID: AudioFileID,
     _ inForWriting: Bool,
@@ -528,6 +531,7 @@ public func ExtAudioFileDispose(_ inExtAudioFile: ExtAudioFileRef) -> OSStatus {
 
 /// Reads up to `ioNumberFrames` frames, in the client's format, and says
 /// how many: none at the end.
+@discardableResult
 public func ExtAudioFileRead(
     _ inExtAudioFile: ExtAudioFileRef,
     _ ioNumberFrames: UnsafeMutablePointer<UInt32>,
@@ -537,6 +541,7 @@ public func ExtAudioFileRead(
 }
 
 /// Writes frames of the client's format.
+@discardableResult
 public func ExtAudioFileWrite(
     _ inExtAudioFile: ExtAudioFileRef,
     _ inNumberFrames: UInt32,
@@ -546,6 +551,7 @@ public func ExtAudioFileWrite(
 }
 
 /// Writes frames of the client's format; here, as they're given.
+@discardableResult
 public func ExtAudioFileWriteAsync(
     _ inExtAudioFile: ExtAudioFileRef,
     _ inNumberFrames: UInt32,
@@ -556,16 +562,19 @@ public func ExtAudioFileWriteAsync(
 }
 
 /// Moves to a frame of the file, for reading in a client's format.
+@discardableResult
 public func ExtAudioFileSeek(_ inExtAudioFile: ExtAudioFileRef, _ inFrameOffset: Int64) -> OSStatus {
     extAudioFile(inExtAudioFile).seek(to: inFrameOffset)
 }
 
 /// Where reading or writing is, in the file's frames.
+@discardableResult
 public func ExtAudioFileTell(_ inExtAudioFile: ExtAudioFileRef, _ outFrameOffset: UnsafeMutablePointer<Int64>) -> OSStatus {
     outFrameOffset.pointee = extAudioFile(inExtAudioFile).tell()
     return noErr
 }
 
+@discardableResult
 public func ExtAudioFileGetPropertyInfo(
     _ inExtAudioFile: ExtAudioFileRef,
     _ inPropertyID: ExtAudioFilePropertyID,
@@ -579,6 +588,7 @@ public func ExtAudioFileGetPropertyInfo(
     return noErr
 }
 
+@discardableResult
 public func ExtAudioFileGetProperty(
     _ inExtAudioFile: ExtAudioFileRef,
     _ inPropertyID: ExtAudioFilePropertyID,
@@ -593,6 +603,7 @@ public func ExtAudioFileGetProperty(
     return noErr
 }
 
+@discardableResult
 public func ExtAudioFileSetProperty(
     _ inExtAudioFile: ExtAudioFileRef,
     _ inPropertyID: ExtAudioFilePropertyID,
