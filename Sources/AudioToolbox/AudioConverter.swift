@@ -58,6 +58,9 @@ final class AudioConverter {
 
     var primeInfo = AudioConverterPrimeInfo()
 
+    /// Whether it keeps nothing: it converts only what it's given at once.
+    var isUnbuffered = false
+
     /// How C code refers to this converter.
     private(set) var reference: AudioConverterRef!
 
@@ -469,6 +472,13 @@ final class AudioConverter {
     }
 }
 
+extension AudioConverter {
+
+    static func from(_ reference: AudioConverterRef) -> AudioConverter {
+        Unmanaged<AudioConverter>.fromOpaque(UnsafeRawPointer(reference)).takeUnretainedValue()
+    }
+}
+
 // MARK: - Functions
 
 private func converter(_ reference: AudioConverterRef) -> AudioConverter {
@@ -478,6 +488,7 @@ private func converter(_ reference: AudioConverterRef) -> AudioConverter {
 /// A converter from one description to another: `kAudio_ParamError` for
 /// one that isn't whole, `kAudioConverterErr_FormatNotSupported` for a
 /// conversion it doesn't make.
+@discardableResult
 public func AudioConverterNew(
     _ inSourceFormat: UnsafePointer<AudioStreamBasicDescription>,
     _ inDestinationFormat: UnsafePointer<AudioStreamBasicDescription>,
@@ -507,6 +518,7 @@ public func AudioConverterReset(_ inAudioConverter: AudioConverterRef) -> OSStat
 
 /// Converts interleaved linear PCM in one go, of the same rate:
 /// `kAudioConverterErr_InvalidInputSize` if the output won't hold it.
+@discardableResult
 public func AudioConverterConvertBuffer(
     _ inAudioConverter: AudioConverterRef,
     _ inInputDataSize: UInt32,
@@ -526,6 +538,7 @@ public func AudioConverterConvertBuffer(
 }
 
 /// Converts linear PCM in lists of buffers in one go, of the same rate.
+@discardableResult
 public func AudioConverterConvertComplexBuffer(
     _ inAudioConverter: AudioConverterRef,
     _ inNumberPCMFrames: UInt32,
@@ -546,6 +559,7 @@ public func AudioConverterConvertComplexBuffer(
 /// Fills `outOutputData` with up to `ioOutputDataPacketSize` packets,
 /// converted from what `inInputDataProc` gives, and says how many it gave:
 /// fewer once the input ends, and for coded audio, as many as fit.
+@discardableResult
 public func AudioConverterFillComplexBuffer(
     _ inAudioConverter: AudioConverterRef,
     _ inInputDataProc: AudioConverterComplexInputDataProc,
@@ -554,7 +568,8 @@ public func AudioConverterFillComplexBuffer(
     _ outOutputData: UnsafeMutablePointer<AudioBufferList>,
     _ outPacketDescription: UnsafeMutablePointer<AudioStreamPacketDescription>?
 ) -> OSStatus {
-    converter(inAudioConverter).fill(
+    guard !converter(inAudioConverter).isUnbuffered else { return kAudioConverterErr_OperationNotSupported }
+    return converter(inAudioConverter).fill(
         inInputDataProc, inInputDataProcUserData, ioOutputDataPacketSize, UnsafeMutableAudioBufferListPointer(outOutputData),
         outPacketDescription
     )
@@ -653,6 +668,7 @@ extension AudioConverter {
 }
 
 /// A property's size, and whether it can be set.
+@discardableResult
 public func AudioConverterGetPropertyInfo(
     _ inAudioConverter: AudioConverterRef,
     _ inPropertyID: AudioConverterPropertyID,
@@ -668,6 +684,7 @@ public func AudioConverterGetPropertyInfo(
 
 /// Copies a property into `outPropertyData`, which holds
 /// `ioPropertyDataSize` bytes, and says how many it took.
+@discardableResult
 public func AudioConverterGetProperty(
     _ inAudioConverter: AudioConverterRef,
     _ inPropertyID: AudioConverterPropertyID,
@@ -682,6 +699,7 @@ public func AudioConverterGetProperty(
     return noErr
 }
 
+@discardableResult
 public func AudioConverterSetProperty(
     _ inAudioConverter: AudioConverterRef,
     _ inPropertyID: AudioConverterPropertyID,
