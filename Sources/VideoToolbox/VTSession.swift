@@ -51,9 +51,9 @@ public func VTSessionCopyProperty(
 /// Sets each of a dictionary's properties, stopping at the first that
 /// can't be.
 @discardableResult
-public func VTSessionSetProperties(_ session: VTSession, propertyDictionary dictionary: CFDictionary) -> OSStatus {
+public func VTSessionSetProperties(_ session: VTSession, propertyDictionary: CFDictionary) -> OSStatus {
     guard let session = session as? VTPropertySession else { return kVTParameterErr }
-    for case let (key as String, value) in dictionary as NSDictionary {
+    for case let (key as String, value) in propertyDictionary as NSDictionary {
         let status = session.setProperty(key, value as AnyObject)
         guard status == noErr else { return status }
     }
