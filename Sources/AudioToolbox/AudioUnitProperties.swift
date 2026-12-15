@@ -133,26 +133,26 @@ public typealias AudioUnitPropertyListenerProc = @Sendable (
 
 // MARK: Components
 
-public let kAudioUnitType_Output: OSType = 0x6175_6F75  // 'auou'
-public let kAudioUnitType_FormatConverter: OSType = 0x6175_6663  // 'aufc'
-public let kAudioUnitType_Effect: OSType = 0x6175_6678  // 'aufx'
-public let kAudioUnitType_Mixer: OSType = 0x6175_6D78  // 'aumx'
-public let kAudioUnitType_Generator: OSType = 0x6175_676E  // 'augn'
+public let kAudioUnitType_Output: UInt32 = 0x6175_6F75  // 'auou'
+public let kAudioUnitType_FormatConverter: UInt32 = 0x6175_6663  // 'aufc'
+public let kAudioUnitType_Effect: UInt32 = 0x6175_6678  // 'aufx'
+public let kAudioUnitType_Mixer: UInt32 = 0x6175_6D78  // 'aumx'
+public let kAudioUnitType_Generator: UInt32 = 0x6175_676E  // 'augn'
 
 /// The system's output device.
-public let kAudioUnitSubType_DefaultOutput: OSType = 0x6465_6620  // 'def '
+public let kAudioUnitSubType_DefaultOutput: UInt32 = 0x6465_6620  // 'def '
 /// The output device of the system's alerts and sounds.
-public let kAudioUnitSubType_SystemOutput: OSType = 0x7379_7320  // 'sys '
+public let kAudioUnitSubType_SystemOutput: UInt32 = 0x7379_7320  // 'sys '
 /// An output device chosen.
-public let kAudioUnitSubType_HALOutput: OSType = 0x6168_616C  // 'ahal'
+public let kAudioUnitSubType_HALOutput: UInt32 = 0x6168_616C  // 'ahal'
 /// An output to no device, rendered by asking.
-public let kAudioUnitSubType_GenericOutput: OSType = 0x6765_6E72  // 'genr'
-public let kAudioUnitSubType_VoiceProcessingIO: OSType = 0x7670_696F  // 'vpio'
+public let kAudioUnitSubType_GenericOutput: UInt32 = 0x6765_6E72  // 'genr'
+public let kAudioUnitSubType_VoiceProcessingIO: UInt32 = 0x7670_696F  // 'vpio'
 /// Converts between formats of linear PCM.
-public let kAudioUnitSubType_AUConverter: OSType = 0x636F_6E76  // 'conv'
-public let kAudioUnitSubType_MultiChannelMixer: OSType = 0x6D63_6D78  // 'mcmx'
+public let kAudioUnitSubType_AUConverter: UInt32 = 0x636F_6E76  // 'conv'
+public let kAudioUnitSubType_MultiChannelMixer: UInt32 = 0x6D63_6D78  // 'mcmx'
 
-public let kAudioUnitManufacturer_Apple: OSType = 0x6170_706C  // 'appl'
+public let kAudioUnitManufacturer_Apple: UInt32 = 0x6170_706C  // 'appl'
 
 public let kAudioComponentFlag_Unsearchable: UInt32 = 1
 public let kAudioComponentFlag_SandboxSafe: UInt32 = 2
