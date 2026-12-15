@@ -23,12 +23,12 @@ enum MPEG4File {
             var contents = offset + 8
             if size == 1 {
                 guard let large = header.big(UInt64.self, at: 8) else { break }
-                size = Int64(large)
+                size = Int64(clamping: large)
                 contents += 8
             } else if size == 0 {
                 size = end - offset
             }
-            guard size >= contents - offset, offset + size <= end else { break }
+            guard size >= contents - offset, size <= end - offset else { break }
             boxes.append(Box(type: type, start: contents, end: offset + size))
             offset += size
         }
@@ -98,19 +98,22 @@ enum MPEG4File {
         let chunkOffsets: [Int64]
         if let stco = child(storage, stbl, "stco").map({ contents(storage, $0) }) {
             let count = Int(stco.big(UInt32.self, at: 4) ?? 0)
-            chunkOffsets = (0..<count).compactMap { stco.big(UInt32.self, at: 8 + $0 * 4).map(Int64.init) }
+            chunkOffsets = (0..<min(count, stco.count / 4)).compactMap { stco.big(UInt32.self, at: 8 + $0 * 4).map(Int64.init) }
         } else if let co64 = child(storage, stbl, "co64").map({ contents(storage, $0) }) {
             let count = Int(co64.big(UInt32.self, at: 4) ?? 0)
-            chunkOffsets = (0..<count).compactMap { co64.big(UInt64.self, at: 8 + $0 * 8).map(Int64.init) }
+            chunkOffsets = (0..<min(count, co64.count / 8)).compactMap { co64.big(UInt64.self, at: 8 + $0 * 8).flatMap(Int64.init(exactly:)).flatMap { $0 < Int64.max / 2 ? $0 : nil } }
         } else {
             return nil
         }
         guard let fixedSize = stsz.big(UInt32.self, at: 4), let count = stsz.big(UInt32.self, at: 8) else { return nil }
+        // A corrupt file may say it has any number: no more than it describes,
+        // or of one size, than days of sound.
+        guard Int(count) <= (fixedSize != 0 ? 1 << 24 : stsz.count / 4) else { return nil }
         let sizes = (0..<Int(count)).map { fixedSize != 0 ? fixedSize : stsz.big(UInt32.self, at: 12 + $0 * 4) ?? 0 }
         var lengths: [UInt32] = []
         for index in 0..<Int(stts.big(UInt32.self, at: 4) ?? 0) {
             guard let runs = stts.big(UInt32.self, at: 8 + index * 8), let delta = stts.big(UInt32.self, at: 12 + index * 8) else { break }
-            lengths += [UInt32](repeating: delta, count: Int(runs))
+            lengths += [UInt32](repeating: delta, count: min(Int(runs), sizes.count - lengths.count))
         }
         var runs: [(first: Int, samples: Int)] = []
         for index in 0..<Int(stsc.big(UInt32.self, at: 4) ?? 0) {
@@ -122,7 +125,7 @@ enum MPEG4File {
         for (chunk, start) in chunkOffsets.enumerated() {
             let samples = runs.last(where: { $0.first <= chunk })?.samples ?? 0
             var offset = start
-            for _ in 0..<samples where places.count < sizes.count {
+            for _ in 0..<min(samples, sizes.count - places.count) {
                 places.append((offset, sizes[places.count]))
                 offset += Int64(sizes[places.count - 1])
             }
@@ -151,7 +154,8 @@ enum MPEG4File {
             let duration = wide ? edit.big(Int64.self, at: 8) : edit.big(UInt32.self, at: 8).map(Int64.init)
             let start = wide ? edit.big(Int64.self, at: 16) : edit.big(Int32.self, at: 12).map(Int64.init)
             if let duration, let start, start >= 0, movieScale > 0, let timescale, timescale > 0 {
-                let valid = Int64((Double(duration) * Double(timescale) / movieScale).rounded())
+                let valid = Int64(exactly: (Double(duration) * Double(timescale) / movieScale).rounded()) ?? 0
+                guard valid >= 0, valid < Int64.max / 4, start < Int64.max / 4 else { return nil }
                 layout.priming = Int32(clamping: start)
                 layout.validFrames = valid
                 layout.remainder = Int32(clamping: max(0, layout.totalFrames - Int64(start) - valid))

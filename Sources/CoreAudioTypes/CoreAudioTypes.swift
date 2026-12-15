@@ -93,6 +93,24 @@ public struct AudioStreamPacketDescription: Hashable, Sendable {
     }
 }
 
+/// A range of values, such as the rates an encoder takes: its ends the
+/// same for a single one.
+public struct AudioValueRange: Hashable, Sendable {
+
+    public var mMinimum: Float64
+
+    public var mMaximum: Float64
+
+    public init() {
+        self.init(mMinimum: 0, mMaximum: 0)
+    }
+
+    public init(mMinimum: Float64, mMaximum: Float64) {
+        self.mMinimum = mMinimum
+        self.mMaximum = mMaximum
+    }
+}
+
 /// The speakers a layout's channels are for, as bits.
 public struct AudioChannelBitmap: OptionSet, Hashable, Sendable {
 
@@ -175,12 +193,14 @@ public struct AudioChannelLayout: Sendable {
 public let kAudioFormatLinearPCM: AudioFormatID = 0x6C70_636D  // 'lpcm'
 public let kAudioFormatMPEG4AAC: AudioFormatID = 0x6161_6320  // 'aac '
 public let kAudioFormatMPEG4AAC_HE: AudioFormatID = 0x6161_6368  // 'aach'
+public let kAudioFormatMPEG4AAC_HE_V2: AudioFormatID = 0x6161_6370  // 'aacp'
 public let kAudioFormatAppleLossless: AudioFormatID = 0x616C_6163  // 'alac'
 public let kAudioFormatOpus: AudioFormatID = 0x6F70_7573  // 'opus'
 public let kAudioFormatFLAC: AudioFormatID = 0x666C_6163  // 'flac'
 public let kAudioFormatAC3: AudioFormatID = 0x6163_2D33  // 'ac-3'
 public let kAudioFormatEnhancedAC3: AudioFormatID = 0x6563_2D33  // 'ec-3'
 public let kAudioFormatMPEGLayer3: AudioFormatID = 0x2E6D_7033  // '.mp3'
+public let kAudioFormatMPEGLayer2: AudioFormatID = 0x2E6D_7032  // '.mp2'
 public let kAudioFormatULaw: AudioFormatID = 0x756C_6177  // 'ulaw'
 public let kAudioFormatALaw: AudioFormatID = 0x616C_6177  // 'alaw'
 
@@ -217,9 +237,19 @@ public let kAudioChannelLayoutTag_UseChannelDescriptions: AudioChannelLayoutTag 
 public let kAudioChannelLayoutTag_UseChannelBitmap: AudioChannelLayoutTag = 1 << 16
 public let kAudioChannelLayoutTag_Mono: AudioChannelLayoutTag = (100 << 16) | 1
 public let kAudioChannelLayoutTag_Stereo: AudioChannelLayoutTag = (101 << 16) | 2
+public let kAudioChannelLayoutTag_MPEG_3_0_B: AudioChannelLayoutTag = (114 << 16) | 3
+public let kAudioChannelLayoutTag_MPEG_4_0_B: AudioChannelLayoutTag = (116 << 16) | 4
+public let kAudioChannelLayoutTag_MPEG_5_0_D: AudioChannelLayoutTag = (120 << 16) | 5
 public let kAudioChannelLayoutTag_MPEG_5_1_A: AudioChannelLayoutTag = (121 << 16) | 6
+public let kAudioChannelLayoutTag_MPEG_5_1_D: AudioChannelLayoutTag = (124 << 16) | 6
+public let kAudioChannelLayoutTag_MPEG_7_1_B: AudioChannelLayoutTag = (127 << 16) | 8
 public let kAudioChannelLayoutTag_MPEG_7_1_C: AudioChannelLayoutTag = (128 << 16) | 8
 public let kAudioChannelLayoutTag_DiscreteInOrder: AudioChannelLayoutTag = 147 << 16
+public let kAudioChannelLayoutTag_AAC_3_0 = kAudioChannelLayoutTag_MPEG_3_0_B
+public let kAudioChannelLayoutTag_AAC_4_0 = kAudioChannelLayoutTag_MPEG_4_0_B
+public let kAudioChannelLayoutTag_AAC_5_0 = kAudioChannelLayoutTag_MPEG_5_0_D
+public let kAudioChannelLayoutTag_AAC_5_1 = kAudioChannelLayoutTag_MPEG_5_1_D
+public let kAudioChannelLayoutTag_AAC_7_1 = kAudioChannelLayoutTag_MPEG_7_1_B
 
 /// The channels a layout tag says it has, in its low 16 bits.
 public func AudioChannelLayoutTag_GetNumberOfChannels(_ layoutTag: AudioChannelLayoutTag) -> UInt32 {

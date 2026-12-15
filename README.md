@@ -12,7 +12,7 @@ any platform Swift does.
 | `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
 | `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses; and `SDLAudioRenderer`, which asks a closure for PCM as SDL needs it. |
-| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession` and `VTPixelTransferSession`, `AudioConverter`, `AudioFile` and `ExtAudioFile`, `AudioQueue` and `AudioUnit`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
+| `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession` and `VTPixelTransferSession`, `AudioConverter`, `AudioFormat`, `AudioFile` and `ExtAudioFile`, `AudioFileStream`, `AudioQueue` and `AudioUnit`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
 ## MediaCore
 
@@ -394,6 +394,41 @@ As with Apple's:
 Where it differs from Apple's: it writes MP3, ADTS, FLAC and the like not
 at all, and linear PCM in an MPEG-4 not; it opens an MPEG-4 to read only;
 and an M4A's audio starts at 4096 bytes, where Apple's leaves more room.
+
+### Audio file streams
+
+`AudioFileStream` parses a file's bytes as they come, such as from a
+network, for an `AudioQueue` or `AudioConverter` to play: it tells of each
+property as it's found, then gives the packets that are whole:
+
+```swift
+var stream: AudioFileStreamID?
+AudioFileStreamOpen(player, { _, stream, property, _ in
+    // At kAudioFileStreamProperty_ReadyToProducePackets, make a queue of
+    // the stream's DataFormat, with its MagicCookieData.
+}, { _, byteCount, packetCount, bytes, descriptions in
+    // Copy the packets into the queue's buffers.
+}, 0, &stream)
+AudioFileStreamParseBytes(stream!, UInt32(data.count), bytes, [])
+```
+
+It parses WAVE, AIFF and AIFC, CAF, MPEG-4, ADTS and MP3, with the
+properties, packets, offsets and results that Apple's gives, in the same
+order. As with Apple's, an MPEG-4 file's description, and a CAF's packet
+table, must come before its audio, or it gives
+`kAudioFileStreamError_NotOptimized`; `AudioFile` and `ExtAudioFile` here
+write them after it. `AudioFileStreamSeek` gives the offset to ask for the
+next bytes from, estimated for ADTS and MP3.
+
+`AudioFormatGetProperty` says what a format's packets are, its name, what
+its cookie describes, and what can be encoded and decoded here.
+
+Where they differ from Apple's: it doesn't parse FLAC, AC-3, AMR or LOAS;
+ADTS of HE-AAC is described as the plain AAC it's made of; an MP3 is parsed
+however few bytes come at once, and its gaps told when it's mono too, where
+Apple's loses its place or says nothing; packets may be grouped otherwise
+after a discontinuity; and `AudioFormat` has none of the properties of
+channel layouts but `ChannelLayoutFromESDS`.
 
 ### Audio queues
 
