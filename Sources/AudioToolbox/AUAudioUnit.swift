@@ -67,10 +67,11 @@ extension _AUAudioUnitMaking where Self: AUAudioUnit {
 /// then be used as a version 2 unit too. Any other component is used
 /// through a bridge to the version 2 unit it is.
 ///
-/// Unlike Apple's, `AUAudioUnit(componentDescription:options:)` gives an
-/// `AUAudioUnit`, whatever class is registered: it's a bridge to the unit.
-/// Without `options`, or with `instantiate(with:options:)`, it's of the
-/// registered class.
+/// `AUAudioUnit(componentDescription:)` gives one of the registered class,
+/// as Apple's does, or a bridge. With `options` given, unlike Apple's, it's
+/// an `AUAudioUnit` whatever class is registered, and a bridge to the unit:
+/// `instantiate(with:options:)` takes options and gives the class. A
+/// subclass passes `options` to this initializer, for Swift to find it.
 open class AUAudioUnit: NSObject, _AUAudioUnitMaking, @unchecked Sendable {
 
     /// The component's, once found.
@@ -124,7 +125,8 @@ open class AUAudioUnit: NSObject, _AUAudioUnitMaking, @unchecked Sendable {
     // MARK: Making one
 
     /// What a subclass calls from its own.
-    public init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions) throws {
+    @_disfavoredOverload
+    public init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         guard let found = AudioUnitComponent.all.first(where: { $0.matches(componentDescription) }) else {
             throw audioUnitError(audioUnitNotFound)
         }
