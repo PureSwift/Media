@@ -209,6 +209,15 @@ public func CVDisplayLinkGetCurrentCGDisplay(_ displayLink: CVDisplayLink) -> CG
     displayLink.currentDisplay
 }
 
+/// Makes the link's display the one a context draws to: the one it has, as
+/// there's one.
+@discardableResult
+public func CVDisplayLinkSetCurrentCGDisplayFromOpenGLContext(
+    _ displayLink: CVDisplayLink, _ cglContext: CGLContextObj, _ cglPixelFormat: CGLPixelFormatObj
+) -> CVReturn {
+    kCVReturnSuccess
+}
+
 /// The time from a picture to the next, as the display says it.
 @discardableResult
 public func CVDisplayLinkGetNominalOutputVideoRefreshPeriod(_ displayLink: CVDisplayLink) -> CVTime {
