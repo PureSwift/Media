@@ -21,7 +21,7 @@ import Testing
     }
 
     @Test func itPlaysItsItemsInTurn() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let items = items(3, of: movie)
         let ended = Shared<[Int]>([])
         let observers = ends(of: items, in: ended)
@@ -67,7 +67,7 @@ import Testing
     }
 
     @Test func itsQueueIsChanged() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let items = items(4, of: movie)
         let player = AVQueuePlayer()
         #expect(player.items().isEmpty)
@@ -113,7 +113,7 @@ import Testing
     }
 
     @Test func itPassesOverItemsThatCannotBePlayed() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let items = [
             AVPlayerItem(url: ConformanceMovie.missing), AVPlayerItem(url: movie.url),
             AVPlayerItem(url: ConformanceMovie.missing), AVPlayerItem(url: movie.url),
@@ -144,7 +144,7 @@ import Testing
     }
 
     @Test func toldToPauseItStaysOnAnItem() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let items = items(2, of: movie)
         let player = AVQueuePlayer(items: items)
         player.actionAtItemEnd = .pause
@@ -169,7 +169,7 @@ import Testing
     }
 
     @Test func toldToDoNothingItStaysOnAnItemPlaying() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let items = items(2, of: movie)
         let player = AVQueuePlayer(items: items)
         player.actionAtItemEnd = .none
@@ -185,7 +185,7 @@ import Testing
     }
 
     @Test func anItemIsLooped() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let template = AVPlayerItem(url: movie.url)
         let player = AVQueuePlayer()
         let looper = AVPlayerLooper(player: player, templateItem: template)
