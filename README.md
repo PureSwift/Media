@@ -188,18 +188,30 @@ let player = try Player(url: "movie.mkv", options: options)
 
 All that Apple's CoreVideo, VideoToolbox and AudioToolbox declare for Swift
 is declared here on Linux, with the names, types and values of the macOS 27
-SDK, but for what's made of something Linux has nothing of:
+SDK. What they take of frameworks that Linux hasn't is declared beside them,
+as much of it as they use:
 
-- CoreVideo's Metal and OpenGL buffers, textures and caches, its
-  `IOSurface`s, and its color spaces and bitmaps from CoreGraphics.
-- VideoToolbox's `VTCreateCGImageFromCVPixelBuffer`, and
-  `VTFrameProcessor`'s `process(with:parameters:)`, which takes a Metal
-  command buffer.
-- AudioToolbox's `AudioComponentGetIcon` and `CopyIcon`, and key-value
-  observing, as of all of an `AUAudioUnitBusArray`'s busses.
+- CoreGraphics' `CGColorSpace`, `CGBitmapInfo` and `CGImage` say what a
+  picture's colors and pixels are, for `CVImageBufferGetColorSpace` and
+  `VTCreateCGImageFromCVPixelBuffer`. They draw nothing, and a color space
+  has an ICC profile only if it was made from one.
+- An `IOSurface` is this process's memory, which the buffers and textures
+  over it share. Another process can't look it up.
+- OpenGL's contexts are EGL's: a `CGLContextObj` is an `EGLContext`, and a
+  `CVOpenGLTextureCache` is made while one of its display's is current. Its
+  textures are copies of the pictures, where Apple's share their memory;
+  they're rectangles for OpenGL, and 2D for OpenGL ES, as on an iPhone.
+- Metal has no device here. `MTLDevice`, `MTLTexture` and `MTLBuffer` are
+  protocols with what CoreVideo's caches use, for a package that has a
+  device to conform its own to.
+- The busses of an `AUAudioUnitBusArray` are observed by an object that says
+  it's an `NSKeyValueObserver`, as Linux's `NSObject` isn't one.
+- Objective-C's optional members aren't: those of `AUMessageChannel` have
+  defaults that do nothing, and are called without a `?`.
 
 Some of what's declared has nothing to do it here, and says so as Apple's
-does where a Mac can't: `VTFrameProcessor`'s sessions don't start, and HDR
+does where a Mac can't: `VTFrameProcessor`'s sessions don't start, no component
+has an icon, OpenGL's buffers aren't made, as macOS makes none, and HDR
 metadata and RAW processing sessions aren't made. Each part below says
 where what it does differs.
 
