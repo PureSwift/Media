@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 import Glibc
 
@@ -31,6 +32,9 @@ struct AudioFileLayout {
     /// packets' frames.
     var validFrames: Int64?
 
+    /// The container's other chunks, in turn.
+    var chunks: [AudioFileChunk] = []
+
     var isConstantBitRate: Bool { format.mBytesPerPacket > 0 }
 
     var packetCount: Int64 {
@@ -57,6 +61,46 @@ struct AudioFilePacket {
     var size: UInt32
 
     var frames: UInt32
+}
+
+/// A chunk of a container other than those the file's read by.
+struct AudioFileChunk {
+
+    let id: UInt32
+
+    /// Where it is in the file, unless its bytes are held.
+    var offset: Int64 = 0
+
+    var size: Int64
+
+    var bytes: [UInt8]?
+
+    /// One found, if it could be one: it's named in ASCII, and within the
+    /// file.
+    init?(id: UInt32, offset: Int64, size: Int64, fileSize: Int64) {
+        guard offset + size <= fileSize, size >= 0,
+              withUnsafeBytes(of: id, { $0.allSatisfy { (32..<127).contains($0) } }) else { return nil }
+        (self.id, self.offset, self.size) = (id, offset, size)
+    }
+
+    init(id: UInt32, bytes: [UInt8]) {
+        (self.id, self.bytes, size) = (id, bytes, Int64(bytes.count))
+    }
+}
+
+extension AudioFileLayout {
+
+    /// How much filler goes after a header of `count` bytes, its own header
+    /// of `filler` too and one of `last` after it, to have the audio stay
+    /// where it is or else start at a page: `nil` for none at all.
+    func filler(after count: Int, header filler: Int, last: Int, aligned: Bool) -> Int? {
+        let needed = Int64(count + last)
+        if dataOffset == needed { return nil }
+        if dataOffset >= needed + Int64(filler) { return Int(dataOffset - needed) - filler }
+        guard aligned else { return nil }
+        let page = audioDataAlignment
+        return Int((needed + Int64(filler) + page - 1) / page * page - needed) - filler
+    }
 }
 
 /// The page audio starts at, in a file written here, as in Apple's.
@@ -117,6 +161,21 @@ final class AudioFileStorage {
 
     private var memory: [UInt8] = []
 
+    /// The functions of a program that keeps the bytes itself.
+    struct Callbacks {
+        let clientData: UnsafeMutableRawPointer
+        let read: AudioFile_ReadProc
+        let write: AudioFile_WriteProc?
+        let size: AudioFile_GetSizeProc
+        let setSize: AudioFile_SetSizeProc?
+    }
+
+    private var callbacks: Callbacks?
+
+    init(callbacks: Callbacks) {
+        self.callbacks = callbacks
+    }
+
     init(descriptor: Int32) {
         self.descriptor = descriptor
     }
@@ -135,6 +194,7 @@ final class AudioFileStorage {
     }
 
     var size: Int64 {
+        if let callbacks { return callbacks.size(callbacks.clientData) }
         guard descriptor >= 0 else { return Int64(memory.count) }
         return Int64(lseek(descriptor, 0, SEEK_END))
     }
@@ -142,6 +202,12 @@ final class AudioFileStorage {
     /// Up to `count` bytes from `offset`.
     func read(at offset: Int64, count: Int) -> [UInt8] {
         guard count > 0, offset >= 0 else { return [] }
+        if callbacks != nil {
+            let available = Int(Swift.min(Int64(count), Swift.max(0, size - offset)))
+            var bytes = [UInt8](repeating: 0, count: available)
+            let read = bytes.withUnsafeMutableBytes { $0.baseAddress.map { self.read(at: offset, into: $0, count: available) } ?? 0 }
+            return Array(bytes.prefix(read))
+        }
         guard descriptor >= 0 else {
             guard offset < memory.count else { return [] }
             return Array(memory[Int(offset)..<Swift.min(memory.count, Int(offset) + count)])
@@ -154,6 +220,11 @@ final class AudioFileStorage {
     /// Reads into `buffer` from `offset`: how many it read.
     func read(at offset: Int64, into buffer: UnsafeMutableRawPointer, count: Int) -> Int {
         guard count > 0, offset >= 0 else { return 0 }
+        if let callbacks {
+            var read: UInt32 = 0
+            let status = callbacks.read(callbacks.clientData, offset, UInt32(clamping: count), buffer, &read)
+            return status == 0 ? Swift.min(Int(read), count) : 0
+        }
         guard descriptor >= 0 else {
             guard offset < memory.count else { return 0 }
             let available = Swift.min(count, memory.count - Int(offset))
@@ -165,6 +236,12 @@ final class AudioFileStorage {
 
     @discardableResult
     func write(_ bytes: UnsafeRawBufferPointer, at offset: Int64) -> Bool {
+        if let callbacks {
+            guard let base = bytes.baseAddress, !bytes.isEmpty else { return true }
+            var written: UInt32 = 0
+            return callbacks.write?(callbacks.clientData, offset, UInt32(clamping: bytes.count), base, &written) == 0
+                && Int(written) == bytes.count
+        }
         guard descriptor >= 0, let base = bytes.baseAddress else { return bytes.isEmpty }
         return pwrite(descriptor, base, bytes.count, off_t(offset)) == bytes.count
     }
@@ -174,7 +251,21 @@ final class AudioFileStorage {
         bytes.withUnsafeBytes { write($0, at: offset) }
     }
 
+    /// Moves `count` bytes, which may overlap where they go.
+    func move(from start: Int64, to end: Int64, count: Int64) {
+        let step: Int64 = 1 << 20
+        var moved: Int64 = 0
+        while moved < count {
+            let length = Swift.min(step, count - moved)
+            // Up from their end, and down from their start.
+            let at = end > start ? count - moved - length : moved
+            write(read(at: start + at, count: Int(length)), at: end + at)
+            moved += length
+        }
+    }
+
     func truncate(to size: Int64) {
+        if let callbacks { _ = callbacks.setSize?(callbacks.clientData, size) }
         if descriptor >= 0 { _ = ftruncate(descriptor, off_t(size)) }
     }
 }
@@ -231,24 +322,29 @@ enum WAVEFile {
         let size = storage.size
         var offset: Int64 = 12
         var format: AudioStreamBasicDescription?
+        var found: AudioFileLayout?
+        var chunks: [AudioFileChunk] = []
         while offset + 8 <= size {
             let chunk = storage.read(at: offset, count: 8)
             guard let type = chunk.big(UInt32.self, at: 0), let length = chunk.little(UInt32.self, at: 4) else { break }
             switch type {
             case fourCharacterCode("fmt "):
                 format = Self.format(storage.read(at: offset + 8, count: Int(min(length, 64))))
-            case fourCharacterCode("data"):
+            case fourCharacterCode("FLLR"):
+                break
+            case fourCharacterCode("data") where found == nil:
                 guard var layout = format.map({ AudioFileLayout(format: $0) }) else { return nil }
                 layout.dataOffset = offset + 8
                 layout.byteCount = min(Int64(length), size - layout.dataOffset)
                 if layout.format.mBytesPerPacket > 0 { layout.byteCount -= layout.byteCount % Int64(layout.format.mBytesPerPacket) }
-                return layout
+                found = layout
             default:
-                break
+                if let chunk = AudioFileChunk(id: type, offset: offset + 8, size: Int64(length), fileSize: size) { chunks.append(chunk) }
             }
             offset += 8 + Int64(length) + Int64(length & 1)
         }
-        return nil
+        found?.chunks = chunks
+        return found
     }
 
     private static func format(_ bytes: [UInt8]) -> AudioStreamBasicDescription? {
@@ -297,14 +393,17 @@ enum WAVEFile {
         header.code(fourCharacterCode("fmt "))
         header.little(UInt32(fmt.bytes.count))
         header.append(fmt.bytes)
-        if aligned {
-            // Filler to the page.
-            let filler = Int(audioDataAlignment) - 8 - header.bytes.count - 8
-            if filler >= 0 {
-                header.code(fourCharacterCode("FLLR"))
-                header.little(UInt32(filler))
-                header.zeros(filler)
-            }
+        for chunk in layout.chunks {
+            let bytes = chunk.bytes ?? []
+            header.code(chunk.id)
+            header.little(UInt32(bytes.count))
+            header.append(bytes)
+            header.zeros(bytes.count & 1)
+        }
+        if let filler = layout.filler(after: header.bytes.count, header: 8, last: 8, aligned: aligned) {
+            header.code(fourCharacterCode("FLLR"))
+            header.little(UInt32(filler))
+            header.zeros(filler)
         }
         header.code(fourCharacterCode("data"))
         header.little(UInt32(clamping: layout.byteCount))
@@ -345,6 +444,8 @@ enum AIFFFile {
         var offset: Int64 = 12
         var format: AudioStreamBasicDescription?
         var frames: Int64 = 0
+        var found: AudioFileLayout?
+        var chunks: [AudioFileChunk] = []
         while offset + 8 <= size {
             let chunk = storage.read(at: offset, count: 8)
             guard let type = chunk.big(UInt32.self, at: 0), let length = chunk.big(UInt32.self, at: 4) else { break }
@@ -368,18 +469,21 @@ enum AIFFFile {
                 default:
                     return nil
                 }
-            case fourCharacterCode("SSND"):
+            case fourCharacterCode("FLLR"), fourCharacterCode("FVER"):
+                break
+            case fourCharacterCode("SSND") where found == nil:
                 guard var layout = format.map({ AudioFileLayout(format: $0) }) else { return nil }
                 let start = storage.read(at: offset + 8, count: 4).big(UInt32.self, at: 0) ?? 0
                 layout.dataOffset = offset + 16 + Int64(start)
                 layout.byteCount = min(frames * Int64(layout.format.mBytesPerFrame), size - layout.dataOffset)
-                return (kind, layout)
+                found = layout
             default:
-                break
+                if let chunk = AudioFileChunk(id: type, offset: offset + 8, size: Int64(length), fileSize: size) { chunks.append(chunk) }
             }
             offset += 8 + Int64(length) + Int64(length & 1)
         }
-        return nil
+        found?.chunks = chunks
+        return found.map { (kind, $0) }
     }
 
     static func header(_ layout: AudioFileLayout, compressed: Bool, aligned: Bool) -> [UInt8] {
@@ -409,13 +513,17 @@ enum AIFFFile {
         header.code(fourCharacterCode("COMM"))
         header.big(UInt32(comm.bytes.count))
         header.append(comm.bytes)
-        if aligned {
-            let filler = Int(audioDataAlignment) - 16 - header.bytes.count - 8
-            if filler >= 0 {
-                header.code(fourCharacterCode("FLLR"))
-                header.big(UInt32(filler))
-                header.zeros(filler)
-            }
+        for chunk in layout.chunks {
+            let bytes = chunk.bytes ?? []
+            header.code(chunk.id)
+            header.big(UInt32(bytes.count))
+            header.append(bytes)
+            header.zeros(bytes.count & 1)
+        }
+        if let filler = layout.filler(after: header.bytes.count, header: 8, last: 16, aligned: aligned) {
+            header.code(fourCharacterCode("FLLR"))
+            header.big(UInt32(filler))
+            header.zeros(filler)
         }
         header.code(fourCharacterCode("SSND"))
         header.big(UInt32(clamping: 8 + layout.byteCount))
@@ -459,6 +567,7 @@ enum CAFFile {
         var offset: Int64 = 8
         var layout: AudioFileLayout?
         var table: [UInt8]?
+        var chunks: [AudioFileChunk] = []
         var found = false
         while offset + 12 <= size {
             let chunk = storage.read(at: offset, count: 12)
@@ -493,12 +602,15 @@ enum CAFFile {
                 layout?.dataOffset = offset + 16
                 layout?.byteCount = max(0, length - 4)
                 found = true
-            default:
+            case fourCharacterCode("free"):
                 break
+            default:
+                if let chunk = AudioFileChunk(id: type, offset: offset + 12, size: length, fileSize: size) { chunks.append(chunk) }
             }
             offset += 12 + length
         }
         guard var layout, found else { return nil }
+        layout.chunks = chunks
         if layout.isConstantBitRate {
             layout.byteCount -= layout.byteCount % Int64(layout.format.mBytesPerPacket)
         }
@@ -570,11 +682,13 @@ enum CAFFile {
             header.big(Int64(layout.cookie.count))
             header.append(layout.cookie)
         }
-        if aligned {
-            let page = Int(audioDataAlignment)
-            var start = header.bytes.count + 12 + 16
-            start = (start + page - 1) / page * page
-            let filler = start - 16 - header.bytes.count - 12
+        for chunk in layout.chunks {
+            let bytes = chunk.bytes ?? []
+            header.code(chunk.id)
+            header.big(Int64(bytes.count))
+            header.append(bytes)
+        }
+        if let filler = layout.filler(after: header.bytes.count, header: 12, last: 16, aligned: aligned) {
             header.code(fourCharacterCode("free"))
             header.big(Int64(filler))
             header.zeros(filler)
