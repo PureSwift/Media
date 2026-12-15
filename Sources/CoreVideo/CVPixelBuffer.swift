@@ -161,25 +161,29 @@ func integer(_ attributes: CFDictionary, _ key: CFString) -> Int? {
 /// Locks nest.
 @discardableResult
 public func CVPixelBufferLockBaseAddress(_ pixelBuffer: CVPixelBuffer, _ lockFlags: CVPixelBufferLockFlags) -> CVReturn {
-    pixelBuffer.lockBaseAddress()
+    let status = pixelBuffer.lockBaseAddress()
+    if status == kCVReturnSuccess { pixelBuffer.surface?.lock(options: lockFlags.contains(.readOnly) ? .readOnly : [], seed: nil) }
+    return status
 }
 
 /// Lets go of a lock; `kCVReturnError` if none is held.
 @discardableResult
 public func CVPixelBufferUnlockBaseAddress(_ pixelBuffer: CVPixelBuffer, _ unlockFlags: CVPixelBufferLockFlags) -> CVReturn {
-    pixelBuffer.unlockBaseAddress()
+    let status = pixelBuffer.unlockBaseAddress()
+    if status == kCVReturnSuccess { pixelBuffer.surface?.unlock(options: unlockFlags.contains(.readOnly) ? .readOnly : [], seed: nil) }
+    return status
 }
 
 // MARK: - Reading
 
 @discardableResult
 public func CVPixelBufferGetWidth(_ pixelBuffer: CVPixelBuffer) -> Int {
-    pixelBuffer.pixelBuffer.width
+    pixelBuffer.resource == nil ? pixelBuffer.pixelBuffer.width : 0
 }
 
 @discardableResult
 public func CVPixelBufferGetHeight(_ pixelBuffer: CVPixelBuffer) -> Int {
-    pixelBuffer.pixelBuffer.height
+    pixelBuffer.resource == nil ? pixelBuffer.pixelBuffer.height : 0
 }
 
 @discardableResult
