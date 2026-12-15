@@ -1,0 +1,43 @@
+// The constants of Apple's AudioFileComponent.h, with its values.
+
+public let kAudioFileComponent_CanRead: AudioFilePropertyID = 0x636E_7264  // 'cnrd'
+public let kAudioFileComponent_CanWrite: AudioFilePropertyID = 0x636E_7772  // 'cnwr'
+public let kAudioFileComponent_FileTypeName: AudioFilePropertyID = 0x6674_6E6D  // 'ftnm'
+public let kAudioFileComponent_ExtensionsForType: AudioFilePropertyID = 0x6665_7874  // 'fext'
+public let kAudioFileComponent_UTIsForType: AudioFilePropertyID = 0x6675_7469  // 'futi'
+public let kAudioFileComponent_MIMETypesForType: AudioFilePropertyID = 0x666D_696D  // 'fmim'
+public let kAudioFileComponent_AvailableFormatIDs: AudioFilePropertyID = 0x666D_6964  // 'fmid'
+public let kAudioFileComponent_AvailableStreamDescriptionsForFormat: AudioFilePropertyID = 0x7364_6964  // 'sdid'
+public let kAudioFileComponent_FastDispatchTable: AudioFilePropertyID = 0x6664_6674  // 'fdft'
+public let kAudioFileComponent_HFSTypeCodesForType: AudioFilePropertyID = 0x6668_6673  // 'fhfs'
+
+public let kAudioFileCreateSelect: Int = 1
+public let kAudioFileOpenSelect: Int = 2
+public let kAudioFileInitializeSelect: Int = 3
+public let kAudioFileOpenWithCallbacksSelect: Int = 4
+public let kAudioFileInitializeWithCallbacksSelect: Int = 5
+public let kAudioFileCloseSelect: Int = 6
+public let kAudioFileOptimizeSelect: Int = 7
+public let kAudioFileReadBytesSelect: Int = 8
+public let kAudioFileWriteBytesSelect: Int = 9
+public let kAudioFileReadPacketsSelect: Int = 10
+public let kAudioFileWritePacketsSelect: Int = 11
+public let kAudioFileGetPropertyInfoSelect: Int = 12
+public let kAudioFileGetPropertySelect: Int = 13
+public let kAudioFileSetPropertySelect: Int = 14
+public let kAudioFileExtensionIsThisFormatSelect: Int = 15
+public let kAudioFileFileIsThisFormatSelect: Int = 16
+public let kAudioFileDataIsThisFormatSelect: Int = 17
+public let kAudioFileGetGlobalInfoSizeSelect: Int = 18
+public let kAudioFileGetGlobalInfoSelect: Int = 19
+public let kAudioFileCountUserDataSelect: Int = 20
+public let kAudioFileGetUserDataSizeSelect: Int = 21
+public let kAudioFileGetUserDataSelect: Int = 22
+public let kAudioFileSetUserDataSelect: Int = 23
+public let kAudioFileRemoveUserDataSelect: Int = 24
+public let kAudioFileCreateURLSelect: Int = 25
+public let kAudioFileOpenURLSelect: Int = 26
+public let kAudioFileFileDataIsThisFormatSelect: Int = 27
+public let kAudioFileReadPacketDataSelect: Int = 28
+public let kAudioFileGetUserDataSize64Select: Int = 29
+public let kAudioFileGetUserDataAtOffsetSelect: Int = 30
