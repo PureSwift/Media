@@ -113,6 +113,15 @@ import Testing
         return joined(before, first, Array(frames.joined()))
     }
 
+    /// The properties a stream should tell of: all of them here and from
+    /// macOS 27, but not `added` from Apple's before it.
+    private static func properties(_ names: [String], added: String) -> [String] {
+        #if os(macOS)
+        if #unavailable(macOS 27) { return names.filter { $0 != added } }
+        #endif
+        return names
+    }
+
     // MARK: Parsing
 
     private final class Parser {
@@ -271,7 +280,7 @@ import Testing
     @Test(arguments: [1, 250, 1000, 100_000]) func itParsesADTS(by count: Int) {
         let parser = Parser()
         #expect(parser.parse(Self.adts(), by: count) == noErr)
-        #expect(parser.found == ["ffmt", "mgic", "flst", "dfmt", "cmap", "doff", "redy"])
+        #expect(parser.found == Self.properties(["ffmt", "mgic", "flst", "dfmt", "cmap", "doff", "redy"], added: "cmap"))
         let format = dataFormat(parser)
         #expect(format.mSampleRate == 44100 && format.mFormatID == kAudioFormatMPEG4AAC && format.mFramesPerPacket == 1024 && format.mChannelsPerFrame == 2)
         #expect(parser.data(kAudioFileStreamProperty_MagicCookieData) == [
@@ -300,7 +309,8 @@ import Testing
     @Test(arguments: [1, 250, 1000, 100_000]) func itParsesMPEG4(by count: Int) {
         let parser = Parser()
         #expect(parser.parse(Self.mpeg4(), by: count) == noErr)
-        #expect(Array(parser.found.prefix(9)) == ["ffmt", "rrap", "dfmt", "mgic", "flst", "bcnt", "pcnt", "psze", "doff"])
+        let first = Self.properties(["ffmt", "rrap", "dfmt", "mgic", "flst", "bcnt", "pcnt", "psze", "doff"], added: "rrap")
+        #expect(Array(parser.found.prefix(first.count)) == first)
         #expect(parser.found.last == "redy")
         #expect(parser.get(kAudioFileStreamProperty_FileFormat, UInt32(0)).1 == kAudioFileM4AType)
         let format = dataFormat(parser)
