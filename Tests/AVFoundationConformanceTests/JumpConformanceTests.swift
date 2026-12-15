@@ -30,7 +30,7 @@ import Testing
     }
 
     @Test func itsTimeJumpsWhenItsSoughtAndAtItsEnd() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let item = AVPlayerItem(url: movie.url)
         let jumps = Shared(0)
         let observer = countJumps(of: item, in: jumps)
@@ -75,7 +75,7 @@ import Testing
     }
 
     @Test func toldToDoNothingAtItsEndItsTimeDoesntJumpThere() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let item = AVPlayerItem(url: movie.url)
         let jumps = Shared(0)
         let observer = countJumps(of: item, in: jumps)
@@ -92,7 +92,7 @@ import Testing
     }
 
     @Test func inAQueueEachItemsTimeJumpsOnceAsItsReady() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let first = AVPlayerItem(url: movie.url)
         let second = AVPlayerItem(url: movie.url)
         let (firstJumps, secondJumps) = (Shared(0), Shared(0))
