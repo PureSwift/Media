@@ -447,6 +447,7 @@ extension CVImageBufferAttachmentKeyDefinitions {
     public static var pixelAspectRatio: CVAttachmentKeyDefinition<ShouldPropagate, CVImagePixelAspectRatio> { .init(kCVImageBufferPixelAspectRatioKey as String) }
     public static var displayDimensions: CVAttachmentKeyDefinition<ShouldPropagate, CGSize> { .init(kCVImageBufferDisplayDimensionsKey as String) }
     public static var gammaLevel: CVAttachmentKeyDefinition<ShouldPropagate, Double> { .init(kCVImageBufferGammaLevelKey as String) }
+    public static var colorSpace: CVAttachmentKeyDefinition<ShouldPropagate, CGColorSpace> { .init(kCVImageBufferCGColorSpaceKey as String) }
     public static var iccProfile: CVAttachmentKeyDefinition<ShouldPropagate, Data> { .init(kCVImageBufferICCProfileKey as String) }
     public static var yCbCrMatrix: CVAttachmentKeyDefinition<ShouldPropagate, CVImageYCbCrMatrix> { .init(kCVImageBufferYCbCrMatrixKey as String) }
     public static var colorPrimaries: CVAttachmentKeyDefinition<ShouldPropagate, CVImageColorPrimaries> { .init(kCVImageBufferColorPrimariesKey as String) }
