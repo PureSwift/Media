@@ -20,9 +20,10 @@ public typealias CVPixelBufferReleasePlanarBytesCallback =
 
 // MARK: - Making
 
-/// A buffer of `width` by `height` pixels of a format, its bytes 0, each
-/// row a multiple of 64 bytes or of the attributes'
-/// `kCVPixelBufferBytesPerRowAlignmentKey`, if that's more.
+/// A buffer of `width` by `height` pixels of a format, its bytes 0: each
+/// row is as long as 16 pixels' multiple, and a multiple of 64 bytes and of
+/// the attributes' `kCVPixelBufferBytesPerRowAlignmentKey`.
+@discardableResult
 public func CVPixelBufferCreate(
     _ allocator: CFAllocator?,
     _ width: Int,
@@ -32,24 +33,18 @@ public func CVPixelBufferCreate(
     _ pixelBufferOut: UnsafeMutablePointer<CVPixelBuffer?>
 ) -> CVReturn {
     guard width > 0, height > 0 else { return kCVReturnInvalidArgument }
-    guard let format = PixelFormat(pixelFormatType: pixelFormatType) else { return kCVReturnInvalidPixelFormat }
-    let pixels = PixelBuffer(
-        width: width,
-        height: height,
-        format: format,
-        color: ColorInfo(pixelFormatType: pixelFormatType),
-        rowAlignment: rowAlignment(pixelBufferAttributes)
-    )
-    for plane in pixels.planes.indices {
-        pixels.withMutablePlane(plane) { _ = $0.initializeMemory(as: UInt8.self, repeating: 0) }
-    }
-    pixelBufferOut.pointee = CVBuffer(pixelBuffer: pixels, pixelFormatType: pixelFormatType)
+    guard let record = PixelFormatRecord.of(pixelFormatType) else { return kCVReturnInvalidPixelFormat }
+    guard let layout = PixelLayout(width: width, height: height, record: record, attributes: pixelBufferAttributes),
+        let memory = PixelMemory(byteCount: layout.byteCount)
+    else { return kCVReturnAllocationFailed }
+    pixelBufferOut.pointee = layout.buffer(in: memory, attributes: pixelBufferAttributes) { _ in }
     return kCVReturnSuccess
 }
 
 /// A buffer over pixels in memory someone else owns, in one plane, which
 /// stay as they are until `releaseCallback` is called with
 /// `releaseRefCon` and their address, when the buffer goes.
+@discardableResult
 public func CVPixelBufferCreateWithBytes(
     _ allocator: CFAllocator?,
     _ width: Int,
@@ -63,7 +58,7 @@ public func CVPixelBufferCreateWithBytes(
     _ pixelBufferOut: UnsafeMutablePointer<CVPixelBuffer?>
 ) -> CVReturn {
     guard width > 0, height > 0 else { return kCVReturnInvalidArgument }
-    guard let format = PixelFormat(pixelFormatType: pixelFormatType), !format.isPlanar else { return kCVReturnInvalidPixelFormat }
+    guard let format = PixelFormatRecord.of(pixelFormatType)?.format, !format.isPlanar else { return kCVReturnInvalidPixelFormat }
     let release = Release(context: releaseRefCon, base: baseAddress) { context, base in
         releaseCallback?(context, base)
     }
@@ -75,7 +70,7 @@ public func CVPixelBufferCreateWithBytes(
         planesNoCopy: [(baseAddress, bytesPerRow)],
         release: release.call
     )
-    pixelBufferOut.pointee = CVBuffer(pixelBuffer: pixels, pixelFormatType: pixelFormatType, dataSize: bytesPerRow * height)
+    pixelBufferOut.pointee = CVBuffer(pixelBuffer: pixels, pixelFormatType: pixelFormatType, dataSize: bytesPerRow * height, creationAttributes: pixelBufferAttributes)
     return kCVReturnSuccess
 }
 
@@ -84,6 +79,7 @@ public func CVPixelBufferCreateWithBytes(
 /// `dataSize`, the number of planes and their addresses, when the buffer
 /// goes. The planes' widths and heights are the format's, for the
 /// buffer's size.
+@discardableResult
 public func CVPixelBufferCreateWithPlanarBytes(
     _ allocator: CFAllocator?,
     _ width: Int,
@@ -102,7 +98,7 @@ public func CVPixelBufferCreateWithPlanarBytes(
     _ pixelBufferOut: UnsafeMutablePointer<CVPixelBuffer?>
 ) -> CVReturn {
     guard width > 0, height > 0 else { return kCVReturnInvalidArgument }
-    guard let format = PixelFormat(pixelFormatType: pixelFormatType), format.isPlanar else { return kCVReturnInvalidPixelFormat }
+    guard let format = PixelFormatRecord.of(pixelFormatType)?.format, format.isPlanar else { return kCVReturnInvalidPixelFormat }
     guard numberOfPlanes == format.planes.count else { return kCVReturnInvalidArgument }
     var planes: [(base: UnsafeMutableRawPointer, bytesPerRow: Int)] = []
     for index in 0..<numberOfPlanes {
@@ -122,7 +118,7 @@ public func CVPixelBufferCreateWithPlanarBytes(
         planesNoCopy: planes,
         release: release.call
     )
-    pixelBufferOut.pointee = CVBuffer(pixelBuffer: pixels, pixelFormatType: pixelFormatType, dataSize: dataSize)
+    pixelBufferOut.pointee = CVBuffer(pixelBuffer: pixels, pixelFormatType: pixelFormatType, dataSize: dataSize, creationAttributes: pixelBufferAttributes)
     return kCVReturnSuccess
 }
 
@@ -145,14 +141,6 @@ private final class Release: @unchecked Sendable {
     }
 }
 
-/// The row alignment the attributes ask for: a power of two, at least 64.
-func rowAlignment(_ attributes: CFDictionary?) -> Int {
-    let asked = attributes.flatMap { integer($0, kCVPixelBufferBytesPerRowAlignmentKey) } ?? 0
-    var alignment = 64
-    while alignment < asked { alignment <<= 1 }
-    return alignment
-}
-
 /// An attribute's whole number, from a number or the first of an array of
 /// them.
 func integer(_ attributes: CFDictionary, _ key: CFString) -> Int? {
@@ -171,72 +159,89 @@ func integer(_ attributes: CFDictionary, _ key: CFString) -> Int? {
 /// Lets the pixels be read, and written unless `lockFlags` is
 /// `.readOnly`, through the base addresses, until the buffer is unlocked.
 /// Locks nest.
+@discardableResult
 public func CVPixelBufferLockBaseAddress(_ pixelBuffer: CVPixelBuffer, _ lockFlags: CVPixelBufferLockFlags) -> CVReturn {
     pixelBuffer.lockBaseAddress()
 }
 
 /// Lets go of a lock; `kCVReturnError` if none is held.
+@discardableResult
 public func CVPixelBufferUnlockBaseAddress(_ pixelBuffer: CVPixelBuffer, _ unlockFlags: CVPixelBufferLockFlags) -> CVReturn {
     pixelBuffer.unlockBaseAddress()
 }
 
 // MARK: - Reading
 
+@discardableResult
 public func CVPixelBufferGetWidth(_ pixelBuffer: CVPixelBuffer) -> Int {
     pixelBuffer.pixelBuffer.width
 }
 
+@discardableResult
 public func CVPixelBufferGetHeight(_ pixelBuffer: CVPixelBuffer) -> Int {
     pixelBuffer.pixelBuffer.height
 }
 
+@discardableResult
 public func CVPixelBufferGetPixelFormatType(_ pixelBuffer: CVPixelBuffer) -> OSType {
     pixelBuffer.pixelFormatType
 }
 
 /// Whether the format has more than one plane.
+@discardableResult
 public func CVPixelBufferIsPlanar(_ pixelBuffer: CVPixelBuffer) -> Bool {
     pixelBuffer.pixelBuffer.format.isPlanar
 }
 
 /// The planes of a planar buffer; 0 for one that isn't.
+@discardableResult
 public func CVPixelBufferGetPlaneCount(_ pixelBuffer: CVPixelBuffer) -> Int {
     CVPixelBufferIsPlanar(pixelBuffer) ? pixelBuffer.pixelBuffer.planes.count : 0
 }
 
 /// The bytes from one row's start to the next's: of the first plane, for
 /// a planar buffer.
+@discardableResult
 public func CVPixelBufferGetBytesPerRow(_ pixelBuffer: CVPixelBuffer) -> Int {
     pixelBuffer.pixelBuffer.planes[0].bytesPerRow
 }
 
 /// The bytes the pixels take, all their planes' rows with padding, or those
 /// given with them.
+@discardableResult
 public func CVPixelBufferGetDataSize(_ pixelBuffer: CVPixelBuffer) -> Int {
     pixelBuffer.givenDataSize ?? pixelBuffer.pixelBuffer.planes.reduce(0) { $0 + $1.byteCount }
 }
 
 /// Where the pixels start, while the buffer is locked; nil while it isn't.
 /// For a planar buffer, where its first plane starts.
+@discardableResult
 public func CVPixelBufferGetBaseAddress(_ pixelBuffer: CVPixelBuffer) -> UnsafeMutableRawPointer? {
     guard pixelBuffer.isLocked else { return nil }
     return pixelBuffer.pixelBuffer.withMutablePlane(0) { $0.baseAddress }
 }
 
+@discardableResult
 public func CVPixelBufferGetWidthOfPlane(_ pixelBuffer: CVPixelBuffer, _ planeIndex: Int) -> Int {
-    plane(pixelBuffer, planeIndex)?.width ?? 0
+    guard let plane = plane(pixelBuffer, planeIndex) else { return 0 }
+    // In pixels, where a plane's blocks are of several.
+    guard let record = PixelFormatRecord.of(pixelBuffer.pixelFormatType), record.planes[planeIndex].blockWidth > 1 else { return plane.width }
+    return (pixelBuffer.pixelBuffer.width + record.planes[planeIndex].horizontal - 1) / record.planes[planeIndex].horizontal
 }
 
+@discardableResult
 public func CVPixelBufferGetHeightOfPlane(_ pixelBuffer: CVPixelBuffer, _ planeIndex: Int) -> Int {
     plane(pixelBuffer, planeIndex)?.height ?? 0
 }
 
+@discardableResult
 public func CVPixelBufferGetBytesPerRowOfPlane(_ pixelBuffer: CVPixelBuffer, _ planeIndex: Int) -> Int {
     plane(pixelBuffer, planeIndex)?.bytesPerRow ?? 0
 }
 
 /// Where a plane of a planar buffer starts, while the buffer is locked;
 /// nil while it isn't, or for a buffer that isn't planar.
+@discardableResult
 public func CVPixelBufferGetBaseAddressOfPlane(_ pixelBuffer: CVPixelBuffer, _ planeIndex: Int) -> UnsafeMutableRawPointer? {
     guard pixelBuffer.isLocked, plane(pixelBuffer, planeIndex) != nil else { return nil }
     return pixelBuffer.pixelBuffer.withMutablePlane(planeIndex) { $0.baseAddress }
@@ -247,8 +252,8 @@ private func plane(_ pixelBuffer: CVPixelBuffer, _ index: Int) -> PixelBuffer.Pl
     return pixelBuffer.pixelBuffer.planes[index]
 }
 
-/// The pixels past each edge a buffer keeps for filters that read beyond
-/// it: none.
+/// The pixels past each edge a buffer keeps, for filters that read beyond
+/// it: those its attributes asked for.
 public func CVPixelBufferGetExtendedPixels(
     _ pixelBuffer: CVPixelBuffer,
     _ extraColumnsOnLeft: UnsafeMutablePointer<Int>?,
@@ -256,10 +261,10 @@ public func CVPixelBufferGetExtendedPixels(
     _ extraRowsOnTop: UnsafeMutablePointer<Int>?,
     _ extraRowsOnBottom: UnsafeMutablePointer<Int>?
 ) {
-    extraColumnsOnLeft?.pointee = 0
-    extraColumnsOnRight?.pointee = 0
-    extraRowsOnTop?.pointee = 0
-    extraRowsOnBottom?.pointee = 0
+    extraColumnsOnLeft?.pointee = pixelBuffer.extendedPixels.left
+    extraColumnsOnRight?.pointee = pixelBuffer.extendedPixels.right
+    extraRowsOnTop?.pointee = pixelBuffer.extendedPixels.top
+    extraRowsOnBottom?.pointee = pixelBuffer.extendedPixels.bottom
 }
 
 // MARK: - Formats
