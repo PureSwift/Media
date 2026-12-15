@@ -41,6 +41,20 @@ public struct AudioQueueBuffer {
         self.mPacketDescriptions = packetDescriptions
         self.mPacketDescriptionCount = 0
     }
+
+    public init(
+        mAudioDataBytesCapacity: UInt32, mAudioData: UnsafeMutableRawPointer, mAudioDataByteSize: UInt32,
+        mUserData: UnsafeMutableRawPointer?, mPacketDescriptionCapacity: UInt32,
+        mPacketDescriptions: UnsafeMutablePointer<AudioStreamPacketDescription>?, mPacketDescriptionCount: UInt32
+    ) {
+        self.mAudioDataBytesCapacity = mAudioDataBytesCapacity
+        self.mAudioData = mAudioData
+        self.mAudioDataByteSize = mAudioDataByteSize
+        self.mUserData = mUserData
+        self.mPacketDescriptionCapacity = mPacketDescriptionCapacity
+        self.mPacketDescriptions = mPacketDescriptions
+        self.mPacketDescriptionCount = mPacketDescriptionCount
+    }
 }
 
 public typealias AudioQueueBufferRef = UnsafeMutablePointer<AudioQueueBuffer>
