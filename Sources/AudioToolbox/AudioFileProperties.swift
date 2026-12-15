@@ -72,10 +72,10 @@ public let kAudioFileM4AType: AudioFileTypeID = 0x6D34_6166  // 'm4af'
 public let kAudioFileM4BType: AudioFileTypeID = 0x6D34_6266  // 'm4bf'
 public let kAudioFileCAFType: AudioFileTypeID = 0x6361_6666  // 'caff'
 public let kAudioFile3GPType: AudioFileTypeID = 0x3367_7070  // '3gpp'
-public let kAudioFile3GP2Type: AudioFileTypeID = 0x3367_3270  // '3g2p'
+public let kAudioFile3GP2Type: AudioFileTypeID = 0x3367_7032  // '3gp2'
 public let kAudioFileAMRType: AudioFileTypeID = 0x616D_7266  // 'amrf'
 public let kAudioFileFLACType: AudioFileTypeID = 0x666C_6163  // 'flac'
-public let kAudioFileLATMInLOASType: AudioFileTypeID = 0x6C6F_6166  // 'loaf'
+public let kAudioFileLATMInLOASType: AudioFileTypeID = 0x6C6F_6173  // 'loas'
 
 // MARK: Properties
 
@@ -135,7 +135,7 @@ public let kExtAudioFileProperty_FileLengthFrames: ExtAudioFilePropertyID = 0x23
 public let kExtAudioFileProperty_ConverterConfig: ExtAudioFilePropertyID = 0x6163_6366  // 'accf'
 public let kExtAudioFileProperty_IOBufferSizeBytes: ExtAudioFilePropertyID = 0x696F_6273  // 'iobs'
 public let kExtAudioFileProperty_IOBuffer: ExtAudioFilePropertyID = 0x696F_6266  // 'iobf'
-public let kExtAudioFileProperty_PacketTable: ExtAudioFilePropertyID = 0x7874_7069  // 'xpti'
+public let kExtAudioFileProperty_PacketTable: ExtAudioFilePropertyID = 0x7870_7469  // 'xpti'
 
 public let kExtAudioFileError_InvalidProperty: OSStatus = -66561
 public let kExtAudioFileError_InvalidPropertySize: OSStatus = -66562
