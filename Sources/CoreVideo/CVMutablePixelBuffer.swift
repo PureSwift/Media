@@ -134,8 +134,6 @@ extension CVBuffer {
     public typealias Size = CVImageSize
     public typealias PlaneProperties = CVPixelBufferPlaneProperties
     public typealias Padding = CVPixelBufferPadding
-    public typealias CreationAttributes = CVPixelBufferCreationAttributes
-    public typealias Attributes = CVPixelBufferAttributes
 }
 
 extension CVPixelBufferRepresentable where Self: ~Copyable {
@@ -151,7 +149,7 @@ extension CVPixelBufferRepresentable where Self: ~Copyable {
         var attributes = CVPixelBufferCreationAttributes(
             pixelFormatType: pixelFormatType, size: size, compatibility: given.compatibility, bytesPerRowAlignment: given.bytesPerRowAlignment,
             planeAlignment: given.planeAlignment, extendedPixels: given.extendedPixels)
-        attributes.backing = given.backing
+        attributes.backing = buffer.surface != nil && given.backing == .memory ? .ioSurface : given.backing
         return attributes
     }
 
@@ -238,7 +236,7 @@ public struct CVMutablePixelBuffer: ~Copyable, Sendable, CVPixelBufferRepresenta
         try body(buffer)
     }
 
-    public var attachments: CVAttachmentAccess<CVPixelBufferAttachmentKeyDefinitions> {
+    public var attachments: Attachments {
         _read { yield CVAttachmentAccess(buffer) }
         _modify {
             var attachments = CVAttachmentAccess<CVPixelBufferAttachmentKeyDefinitions>(buffer)
@@ -349,8 +347,8 @@ public final class CVReadOnlyPixelBuffer: CVPixelBufferRepresentable, Sendable {
 /// All it takes to make a pixel buffer.
 public struct CVPixelBufferCreationAttributes: Sendable, Equatable {
 
-    /// Where the pixels are. All are in memory here: Linux has no
-    /// IOSurfaces, and one asked for is only kept as having been.
+    /// Where the pixels are: in memory, or in an IOSurface, which is memory
+    /// too here.
     public enum Backing: Sendable, Equatable {
 
         case memory
@@ -396,6 +394,15 @@ public struct CVPixelBufferCreationAttributes: Sendable, Equatable {
         self.planeAlignment = planeAlignment
         self.extendedPixels = extendedPixels
         self.attachments = attachments
+    }
+
+    public init(
+        pixelFormatType: CVPixelFormatType, size: CVImageSize, compatibility: CVPixelFormatDescription.Compatibility = [],
+        bytesPerRowAlignment: Int? = nil, planeAlignment: Int? = nil, extendedPixels: CVPixelBufferPadding? = nil
+    ) {
+        self.init(
+            pixelFormatType: pixelFormatType, size: size, compatibility: compatibility, bytesPerRowAlignment: bytesPerRowAlignment,
+            planeAlignment: planeAlignment, extendedPixels: extendedPixels, attachments: nil)
     }
 
     /// Nil for attributes without a size or a format; the first format, of
@@ -601,5 +608,17 @@ public struct CVPixelBufferAttributes: @unchecked Sendable {
     public subscript(dynamicMember keyPath: WritableKeyPath<CVPixelBufferCreationAttributes, Int?>) -> Int? {
         get { keyPath == \.planeAlignment ? planeAlignment : bytesPerRowAlignment }
         set { if keyPath == \.planeAlignment { planeAlignment = newValue } else { bytesPerRowAlignment = newValue } }
+    }
+
+    /// Nil: a buffer isn't made with a description.
+    public subscript(dynamicMember keyPath: WritableKeyPath<CVPixelBufferCreationAttributes, CVPixelFormatDescription?>) -> CVPixelFormatDescription? {
+        get { nil }
+        set {}
+    }
+
+    /// Nil: none of what a buffer's made with is yes or no.
+    public subscript(dynamicMember keyPath: WritableKeyPath<CVPixelBufferCreationAttributes, Bool>) -> Bool? {
+        get { nil }
+        set {}
     }
 }
