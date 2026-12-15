@@ -75,7 +75,9 @@ struct PixelLayout: Sendable {
         let pixels = PixelBuffer(
             width: width, height: height, format: record.format, color: ColorInfo(pixelFormatType: record.type),
             planesNoCopy: planes.map { (memory.base + $0.offset, $0.bytesPerRow) }, release: { release(memory) })
-        return CVBuffer(pixelBuffer: pixels, pixelFormatType: record.type, pool: pool, extendedPixels: extended, creationAttributes: attributes)
+        return CVBuffer(
+            pixelBuffer: pixels, pixelFormatType: record.type, pool: pool, extendedPixels: extended, creationAttributes: attributes,
+            surface: IOSurface.isAsked(by: attributes) ? IOSurface(pixels, layout: self, memory: memory) : nil)
     }
 }
 
