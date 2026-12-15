@@ -10,6 +10,13 @@ public typealias CVReturn = Int32
 
 public typealias CVOptionFlags = UInt64
 
+/// What a buffer that isn't pixels holds.
+protocol BufferResource: AnyObject, Sendable {
+
+    /// The picture's size, as the buffer's functions give it.
+    var encodedSize: CGSize { get }
+}
+
 /// A picture's pixels, and attachments that say more of them: its color,
 /// its pixel aspect ratio.
 ///
@@ -37,6 +44,12 @@ public final class CVBuffer: @unchecked Sendable {
     /// The pixels past each edge that the buffer keeps.
     let extendedPixels: CVPixelBufferPadding
 
+    /// The surface its pixels are in, if they're in one.
+    let surface: IOSurface?
+
+    /// What it is when it isn't pixels: a texture, or a GPU's buffer.
+    let resource: (any BufferResource)?
+
     /// The attributes it was made with.
     nonisolated(unsafe) let creationAttributes: CFDictionary?
 
@@ -53,7 +66,8 @@ public final class CVBuffer: @unchecked Sendable {
 
     init(
         pixelBuffer: PixelBuffer, pixelFormatType: OSType, pool: CVPixelBufferPool? = nil, dataSize: Int? = nil,
-        extendedPixels: CVPixelBufferPadding = .zero, creationAttributes: CFDictionary? = nil
+        extendedPixels: CVPixelBufferPadding = .zero, creationAttributes: CFDictionary? = nil, surface: IOSurface? = nil,
+        resource: (any BufferResource)? = nil
     ) {
         self.pixelBuffer = pixelBuffer
         self.pixelFormatType = pixelFormatType
@@ -61,6 +75,8 @@ public final class CVBuffer: @unchecked Sendable {
         self.givenDataSize = dataSize
         self.extendedPixels = extendedPixels
         self.creationAttributes = creationAttributes
+        self.surface = surface
+        self.resource = resource
     }
 
     // MARK: Locking
@@ -187,7 +203,8 @@ public func CVBufferPropagateAttachments(_ sourceBuffer: CVBuffer, _ destination
 /// The picture's size in pixels.
 @discardableResult
 public func CVImageBufferGetEncodedSize(_ imageBuffer: CVImageBuffer) -> CGSize {
-    CGSize(width: imageBuffer.pixelBuffer.width, height: imageBuffer.pixelBuffer.height)
+    if let resource = imageBuffer.resource { return resource.encodedSize }
+    return CGSize(width: imageBuffer.pixelBuffer.width, height: imageBuffer.pixelBuffer.height)
 }
 
 /// The size the picture shows at: its display dimensions, if they're
