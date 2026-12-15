@@ -11,6 +11,26 @@ import PixelBuffers
 /// file's track or a decoder needs. An encoder is for one thread at a time.
 public final class VideoEncoder {
 
+    /// Which pass over the same pictures an encoder is, and the file it
+    /// keeps what it learnt in: each pass after the first spends the bit
+    /// rate by what the one before it wrote there.
+    public struct Pass: Hashable, Sendable {
+
+        /// Whether no pass before this one wrote the file.
+        public var isFirst: Bool
+
+        /// Whether another pass will follow, to read what this one writes.
+        public var isFinal: Bool
+
+        public var statisticsPath: String
+
+        public init(isFirst: Bool, isFinal: Bool, statisticsPath: String) {
+            self.isFirst = isFirst
+            self.isFinal = isFinal
+            self.statisticsPath = statisticsPath
+        }
+    }
+
     /// What to encode and how.
     public struct Settings: Sendable {
 
@@ -46,6 +66,10 @@ public final class VideoEncoder {
         /// "baseline", "main" or "high" for H.264; nil for its default.
         public var profile: String?
 
+        /// Which of several passes it is, for an encoder that takes them
+        /// and a bit rate; nil for the only one.
+        public var pass: Pass?
+
         public init(
             codec: CodecType,
             width: Int,
@@ -57,7 +81,8 @@ public final class VideoEncoder {
             keyframeInterval: Int? = nil,
             allowsReordering: Bool = false,
             threadCount: Int = 0,
-            profile: String? = nil
+            profile: String? = nil,
+            pass: Pass? = nil
         ) {
             self.codec = codec
             self.width = width
@@ -70,6 +95,7 @@ public final class VideoEncoder {
             self.allowsReordering = allowsReordering
             self.threadCount = threadCount
             self.profile = profile
+            self.pass = pass
         }
     }
 
@@ -108,6 +134,11 @@ public final class VideoEncoder {
         if let profile = settings.profile {
             // The encoder's own option, where it has one.
             _ = av_opt_set(context, "profile", profile, AV_OPT_SEARCH_CHILDREN)
+        }
+        if let pass = settings.pass, settings.bitRate != nil, !(pass.isFirst && pass.isFinal) {
+            let flags = (pass.isFinal ? "" : "+pass1") + (pass.isFirst ? "" : "+pass2")
+            _ = av_opt_set(context, "flags", flags, 0)
+            _ = av_opt_set(context, "stats", pass.statisticsPath, AV_OPT_SEARCH_CHILDREN)
         }
         // Parameter sets in the configuration record, as MP4 keeps them.
         cffmpeg_context_set_global_header(context)
