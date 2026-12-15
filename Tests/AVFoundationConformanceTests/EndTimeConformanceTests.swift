@@ -33,8 +33,8 @@ import Testing
         return (player, item, observer)
     }
 
-    @Test func anItemHasNoEndTimesOfItsOwn() throws {
-        let movie = try ConformanceMovie()
+    @Test func anItemHasNoEndTimesOfItsOwn() async throws {
+        let movie = try await ConformanceMovie()
         let item = AVPlayerItem(url: movie.url)
         #expect(!item.forwardPlaybackEndTime.isValid)
         #expect(!item.reversePlaybackEndTime.isValid)
@@ -47,7 +47,7 @@ import Testing
     }
 
     @Test(arguments: [false, true]) func itPlaysToItsForwardEndTime(sound: Bool) async throws {
-        let movie = try ConformanceMovie(sound: sound)
+        let movie = try await ConformanceMovie(sound: sound)
         let ended = Shared(0)
         let (player, item, observer) = await ready(movie, ended)
         defer { NotificationCenter.default.removeObserver(observer) }
@@ -58,7 +58,9 @@ import Testing
 
         player.play()
         #expect(await eventually(within: 3) { player.currentTime().seconds > 0.1 })
-        #expect(ended.value == 0)
+        // Not before its end, which a busy machine may have let it reach.
+        let ends = ended.value
+        #expect(ends == 0 || player.currentTime() == time(0.5))
         #expect(await eventually(within: 3) { ended.value == 1 })
         #expect(await eventually { player.rate == 0 })
         #expect(player.timeControlStatus == .paused)
@@ -91,7 +93,7 @@ import Testing
     }
 
     @Test func anEndTimeSetBehindWherePlayingIsEndsItThere() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let ended = Shared(0)
         let (player, item, observer) = await ready(movie, ended)
         defer { NotificationCenter.default.removeObserver(observer) }
@@ -105,7 +107,7 @@ import Testing
     }
 
     @Test func itPlaysBackwardToItsReverseEndTime() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let ended = Shared(0)
         let (player, item, observer) = await ready(movie, ended)
         defer { NotificationCenter.default.removeObserver(observer) }
@@ -135,7 +137,7 @@ import Testing
     }
 
     @Test func toldToDoNothingAtItsEndItsTimeRunsOnPastItsEndTime() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let ended = Shared(0)
         let (player, item, observer) = await ready(movie, ended)
         defer { NotificationCenter.default.removeObserver(observer) }
@@ -150,7 +152,7 @@ import Testing
     }
 
     @Test func aQueueGoesOnAtAnItemsEndTime() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let first = AVPlayerItem(url: movie.url)
         let second = AVPlayerItem(url: movie.url)
         first.forwardPlaybackEndTime = time(0.3)

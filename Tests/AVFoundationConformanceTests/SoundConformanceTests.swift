@@ -21,7 +21,7 @@ import Testing
     }
 
     @Test func anAssetWithSoundTellsItsTracks() async throws {
-        let movie = try ConformanceMovie(sound: true)
+        let movie = try await ConformanceMovie(sound: true)
         let asset = AVURLAsset(url: movie.url)
         let (duration, tracks) = try await asset.load(.duration, .tracks)
         #expect(abs(duration.seconds - 1) < 0.05)
@@ -39,7 +39,7 @@ import Testing
     }
 
     @Test func anAssetOfSoundAlone() async throws {
-        let movie = try ConformanceMovie(video: false, sound: true)
+        let movie = try await ConformanceMovie(video: false, sound: true)
         let asset = AVURLAsset(url: movie.url)
         let (duration, tracks, playable) = try await asset.load(.duration, .tracks, .isPlayable)
         #expect(playable)
@@ -57,7 +57,7 @@ import Testing
     }
 
     @Test(arguments: [true, false]) func itPlaysWithSound(video: Bool) async throws {
-        let movie = try ConformanceMovie(video: video, sound: true)
+        let movie = try await ConformanceMovie(video: video, sound: true)
         let item = AVPlayerItem(url: movie.url)
         let player = AVPlayer(playerItem: item)
         player.isMuted = true
@@ -121,7 +121,7 @@ import Testing
     }
 
     @Test func itsVolumeIsKeptWithSound() async throws {
-        let movie = try ConformanceMovie(sound: true)
+        let movie = try await ConformanceMovie(sound: true)
         let player = AVPlayer(url: movie.url)
         player.isMuted = true
         player.volume = 0.5

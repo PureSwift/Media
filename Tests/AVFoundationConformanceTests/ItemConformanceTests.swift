@@ -16,7 +16,7 @@ import Testing
     }
 
     @Test func anAssetIsLoaded() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let asset = AVURLAsset(url: movie.url)
         #expect(asset.url == movie.url)
         let duration = try await asset.load(.duration)
@@ -54,7 +54,7 @@ import Testing
     }
 
     @Test func anItemBeforeAPlayerHasIt() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let item = AVPlayerItem(url: movie.url)
         #expect((item.asset as? AVURLAsset)?.url == movie.url)
         #expect(item.status == .unknown)
@@ -76,7 +76,7 @@ import Testing
     }
 
     @Test func anItemOnceItIsReady() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let item = AVPlayerItem(asset: AVURLAsset(url: movie.url))
         let player = AVPlayer(playerItem: item)
         #expect(await eventually { item.status == .readyToPlay })
@@ -91,7 +91,7 @@ import Testing
     }
 
     @Test func anItemIsSoughtIn() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let item = AVPlayerItem(url: movie.url)
         let player = AVPlayer(playerItem: item)
         #expect(await eventually { item.status == .readyToPlay })
@@ -111,7 +111,7 @@ import Testing
     }
 
     @Test func anItemSoughtBeforeAPlayerHasItStartsThere() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let item = AVPlayerItem(url: movie.url)
         #expect(await item.seek(to: time(0.5), toleranceBefore: .zero, toleranceAfter: .zero))
         #expect(abs(item.currentTime().seconds - 0.5) < 0.02)

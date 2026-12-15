@@ -19,7 +19,9 @@ final class ConformanceMovie: Sendable {
 
     private let directory: URL
 
-    init(video: Bool = true, sound: Bool = false, languages: [String] = []) throws {
+    /// Encodes it off the main actor, which the players' tests share: holding
+    /// it up would have one miss what another's player does.
+    nonisolated init(video: Bool = true, sound: Bool = false, languages: [String] = []) async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("AVFoundationConformanceTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         url = directory.appendingPathComponent("movie.mp4")
