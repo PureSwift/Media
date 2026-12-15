@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func anAssetsSoundIsAChoiceOfItsLanguages() async throws {
-        let movie = try ConformanceMovie(languages: ["eng", "fra"])
+        let movie = try await ConformanceMovie(languages: ["eng", "fra"])
         let asset = AVURLAsset(url: movie.url)
         let tracks = try await asset.load(.tracks)
         #expect(tracks.map(\.mediaType) == [.video, .audio, .audio])
@@ -41,17 +41,17 @@ import Testing
     }
 
     @Test func soundOfNoLanguageIsAChoiceOfOne() async throws {
-        let movie = try ConformanceMovie(sound: true)
+        let movie = try await ConformanceMovie(sound: true)
         let group = try #require(try await AVURLAsset(url: movie.url).loadMediaSelectionGroup(for: .audible))
         #expect(group.options.map(\.extendedLanguageTag) == ["und"])
         #expect(group.defaultOption == group.options.first)
 
-        let silent = try ConformanceMovie()
+        let silent = try await ConformanceMovie()
         #expect(try await AVURLAsset(url: silent.url).loadMediaSelectionGroup(for: .audible) == nil)
     }
 
     @Test func anItemPlaysTheSoundChosen() async throws {
-        let movie = try ConformanceMovie(languages: ["eng", "fra"])
+        let movie = try await ConformanceMovie(languages: ["eng", "fra"])
         let asset = AVURLAsset(url: movie.url)
         let group = try #require(try await asset.loadMediaSelectionGroup(for: .audible))
         let (english, french) = (group.options[0], group.options[1])
