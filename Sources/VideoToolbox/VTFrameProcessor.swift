@@ -23,6 +23,9 @@ open class VTFrameProcessor: NSObject, @unchecked Sendable {
         throw VTFrameProcessorError(.sessionNotStarted)
     }
 
+    /// Adds the work to a GPU's: none, as no session is started.
+    open func process(with commandBuffer: any MTLCommandBuffer, parameters: any VTFrameProcessorParameters) {}
+
     /// The pictures made, each as it's ready.
     public func process(parameters: any VTFrameProcessorParameters) -> some AsyncSequence<VTFrameProcessorFrame.ReadOnlyFrame, any Error> {
         AsyncThrowingStream<VTFrameProcessorFrame.ReadOnlyFrame, any Error> { $0.finish(throwing: VTFrameProcessorError(.sessionNotStarted)) }
