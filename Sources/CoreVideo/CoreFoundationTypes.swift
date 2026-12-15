@@ -66,11 +66,13 @@ public struct CFRunLoopMode: RawRepresentable, Hashable, @unchecked Sendable {
 }
 
 /// The current thread's run loop.
+@discardableResult
 public func CFRunLoopGetCurrent() -> CFRunLoop! {
     RunLoop.current
 }
 
 /// The main thread's run loop.
+@discardableResult
 public func CFRunLoopGetMain() -> CFRunLoop! {
     RunLoop.main
 }
@@ -92,6 +94,7 @@ public struct CFRange: Hashable, Sendable {
     }
 }
 
+@discardableResult
 public func CFRangeMake(_ location: CFIndex, _ length: CFIndex) -> CFRange {
     CFRange(location: location, length: length)
 }
