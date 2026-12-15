@@ -34,6 +34,12 @@ public final class CVBuffer: @unchecked Sendable {
     /// for the buffer's own.
     let givenDataSize: Int?
 
+    /// The pixels past each edge that the buffer keeps.
+    let extendedPixels: CVPixelBufferPadding
+
+    /// The attributes it was made with.
+    nonisolated(unsafe) let creationAttributes: CFDictionary?
+
     private let lock = NSLock()
 
     /// How many locks of the base address are held.
@@ -41,11 +47,20 @@ public final class CVBuffer: @unchecked Sendable {
 
     private var attachments: [String: (value: CFTypeRef, mode: CVAttachmentMode)] = [:]
 
-    package init(pixelBuffer: PixelBuffer, pixelFormatType: OSType, pool: CVPixelBufferPool? = nil, dataSize: Int? = nil) {
+    package convenience init(pixelBuffer: PixelBuffer, pixelFormatType: OSType) {
+        self.init(pixelBuffer: pixelBuffer, pixelFormatType: pixelFormatType, pool: nil)
+    }
+
+    init(
+        pixelBuffer: PixelBuffer, pixelFormatType: OSType, pool: CVPixelBufferPool? = nil, dataSize: Int? = nil,
+        extendedPixels: CVPixelBufferPadding = .zero, creationAttributes: CFDictionary? = nil
+    ) {
         self.pixelBuffer = pixelBuffer
         self.pixelFormatType = pixelFormatType
         self.pool = pool
         self.givenDataSize = dataSize
+        self.extendedPixels = extendedPixels
+        self.creationAttributes = creationAttributes
     }
 
     // MARK: Locking
@@ -111,12 +126,30 @@ public func CVBufferSetAttachment(_ buffer: CVBuffer, _ key: CFString, _ value: 
 
 /// An attachment's value, and its mode in `attachmentMode`; nil if the
 /// buffer hasn't one by `key`.
+@discardableResult
 public func CVBufferCopyAttachment(_ buffer: CVBuffer, _ key: CFString, _ attachmentMode: UnsafeMutablePointer<CVAttachmentMode>?) -> CFTypeRef? {
     guard let attachment = buffer.attachment(key as String) else { return nil }
     attachmentMode?.pointee = attachment.mode
     return attachment.value
 }
 
+/// An attachment's value, which the buffer keeps, and its mode in
+/// `attachmentMode`. It's gone once another replaces it: prefer
+/// `CVBufferCopyAttachment`.
+@discardableResult
+public func CVBufferGetAttachment(
+    _ buffer: CVBuffer, _ key: CFString, _ attachmentMode: UnsafeMutablePointer<CVAttachmentMode>?
+) -> Unmanaged<CFTypeRef>? {
+    CVBufferCopyAttachment(buffer, key, attachmentMode).map { Unmanaged.passUnretained($0) }
+}
+
+/// The attachments of one mode, as `CVBufferCopyAttachments` gives them.
+@discardableResult
+public func CVBufferGetAttachments(_ buffer: CVBuffer, _ attachmentMode: CVAttachmentMode) -> CFDictionary? {
+    CVBufferCopyAttachments(buffer, attachmentMode)
+}
+
+@discardableResult
 public func CVBufferHasAttachment(_ buffer: CVBuffer, _ key: CFString) -> Bool {
     buffer.attachment(key as String) != nil
 }
@@ -130,6 +163,7 @@ public func CVBufferRemoveAllAttachments(_ buffer: CVBuffer) {
 }
 
 /// The attachments of one mode: an empty dictionary when there are none.
+@discardableResult
 public func CVBufferCopyAttachments(_ buffer: CVBuffer, _ attachmentMode: CVAttachmentMode) -> CFDictionary? {
     NSDictionary(dictionary: buffer.attachments(attachmentMode))
 }
@@ -151,23 +185,53 @@ public func CVBufferPropagateAttachments(_ sourceBuffer: CVBuffer, _ destination
 // MARK: - Image buffers
 
 /// The picture's size in pixels.
+@discardableResult
 public func CVImageBufferGetEncodedSize(_ imageBuffer: CVImageBuffer) -> CGSize {
     CGSize(width: imageBuffer.pixelBuffer.width, height: imageBuffer.pixelBuffer.height)
 }
 
-/// The size the picture shows at.
+/// The size the picture shows at: its display dimensions, if they're
+/// attached, else its clean part's size, as wide as its pixels' shape makes
+/// it.
+@discardableResult
 public func CVImageBufferGetDisplaySize(_ imageBuffer: CVImageBuffer) -> CGSize {
-    CVImageBufferGetEncodedSize(imageBuffer)
+    func pair(_ key: CFString, _ first: CFString, _ second: CFString) -> (Double, Double)? {
+        guard let items = CVBufferCopyAttachment(imageBuffer, key, nil) as? NSDictionary, let first = items[first] as? NSNumber,
+            let second = items[second] as? NSNumber, first.doubleValue > 0, second.doubleValue > 0
+        else { return nil }
+        return (first.doubleValue, second.doubleValue)
+    }
+    if let (width, height) = pair(kCVImageBufferDisplayDimensionsKey, kCVImageBufferDisplayWidthKey, kCVImageBufferDisplayHeightKey) {
+        return CGSize(width: width, height: height)
+    }
+    var size = CVImageBufferGetCleanRect(imageBuffer).size
+    if let (horizontal, vertical) = pair(
+        kCVImageBufferPixelAspectRatioKey, kCVImageBufferPixelAspectRatioHorizontalSpacingKey, kCVImageBufferPixelAspectRatioVerticalSpacingKey)
+    {
+        size.width = size.width * horizontal / vertical
+    }
+    return size
 }
 
-/// The part of the picture that shows: all of it.
+/// The part of the picture that shows: its clean aperture, if one is
+/// attached with all four of its numbers, even past the picture's edges; else
+/// all of it.
+@discardableResult
 public func CVImageBufferGetCleanRect(_ imageBuffer: CVImageBuffer) -> CGRect {
-    CGRect(origin: .zero, size: CVImageBufferGetEncodedSize(imageBuffer))
+    let size = CVImageBufferGetEncodedSize(imageBuffer)
+    guard let aperture = CVBufferCopyAttachment(imageBuffer, kCVImageBufferCleanApertureKey, nil) as? NSDictionary,
+        let width = (aperture[kCVImageBufferCleanApertureWidthKey] as? NSNumber)?.doubleValue,
+        let height = (aperture[kCVImageBufferCleanApertureHeightKey] as? NSNumber)?.doubleValue,
+        let horizontal = (aperture[kCVImageBufferCleanApertureHorizontalOffsetKey] as? NSNumber)?.doubleValue,
+        let vertical = (aperture[kCVImageBufferCleanApertureVerticalOffsetKey] as? NSNumber)?.doubleValue
+    else { return CGRect(origin: .zero, size: size) }
+    return CGRect(x: (size.width - width) / 2 + horizontal, y: (size.height - height) / 2 - vertical, width: width, height: height)
 }
 
-/// Whether the picture's first row is its bottom one: never.
+/// Whether the picture's first row is its top one: always.
+@discardableResult
 public func CVImageBufferIsFlipped(_ imageBuffer: CVImageBuffer) -> Bool {
-    false
+    true
 }
 
 // MARK: - Results
