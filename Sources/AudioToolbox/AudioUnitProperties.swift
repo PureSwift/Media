@@ -4,8 +4,22 @@
 /// A kind of audio unit there is, as C code holds it.
 public typealias AudioComponent = OpaquePointer
 
+/// What an audio unit made is to C code: nothing to read.
+public struct ComponentInstanceRecord {
+
+    public var data: (Int)
+
+    public init() {
+        data = 0
+    }
+
+    public init(data: (Int)) {
+        self.data = data
+    }
+}
+
 /// An audio unit made, as C code holds it.
-public typealias AudioComponentInstance = OpaquePointer
+public typealias AudioComponentInstance = UnsafeMutablePointer<ComponentInstanceRecord>
 
 public typealias AudioUnit = AudioComponentInstance
 
