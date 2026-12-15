@@ -253,7 +253,7 @@ extension CGRect: CVAttachmentValueRepresentable {
 extension Array: CVAttachmentValueRepresentable where Element: CVAttachmentValueRepresentable {
 
     /// Nil if any element isn't of the array's type.
-    public static func makeFromRawAttachmentValue(_ repr: CVAttachmentRawValue) -> [Element]? {
+    public static func makeFromRawAttachmentValue(_ repr: CVAttachmentRawValue) -> Array<Element>? {
         guard let array = repr.object as? NSArray else { return nil }
         let elements = array.compactMap { CVAttachmentRawValue(any: $0).flatMap(Element.makeFromRawAttachmentValue) }
         return elements.count == array.count ? elements : nil
@@ -280,7 +280,7 @@ extension Set: CVAttachmentValueRepresentable where Element: CVAttachmentValueRe
 
 extension Dictionary: CVAttachmentValueRepresentable where Key: CVAttachmentValueRepresentable, Value: CVAttachmentValueRepresentable {
 
-    public static func makeFromRawAttachmentValue(_ repr: CVAttachmentRawValue) -> [Key: Value]? {
+    public static func makeFromRawAttachmentValue(_ repr: CVAttachmentRawValue) -> Dictionary<Key, Value>? {
         guard let dictionary = repr.object as? NSDictionary else { return nil }
         var items: [Key: Value] = [:]
         for key in dictionary.allKeys {
