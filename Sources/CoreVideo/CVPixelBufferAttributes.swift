@@ -52,8 +52,9 @@ public func CVPixelBufferGetTypeID() -> CFTypeID {
     CFTypeID(bitPattern: ObjectIdentifier(CVBuffer.self).hashValue)
 }
 
-/// Whether a buffer has all that attributes ask for. None here is
-/// compatible with Metal or OpenGL, or is an IOSurface's.
+/// Whether a buffer has all that attributes ask for. One that's
+/// an IOSurface's is compatible with Metal, and one in a format that textures
+/// are made of with OpenGL.
 @discardableResult
 public func CVPixelBufferIsCompatibleWithAttributes(_ pixelBuffer: CVPixelBuffer, _ attributes: CFDictionary?) -> Bool {
     guard let attributes else { return true }
@@ -72,7 +73,8 @@ public func CVPixelBufferIsCompatibleWithAttributes(_ pixelBuffer: CVPixelBuffer
     { return false }
     if asks(kCVPixelBufferCGImageCompatibilityKey), record?.image != true { return false }
     if asks(kCVPixelBufferCGBitmapContextCompatibilityKey), record?.bitmapContext != true { return false }
-    return !asks(kCVPixelBufferMetalCompatibilityKey) && !asks(kCVPixelBufferOpenGLCompatibilityKey) && attributes[kCVPixelBufferIOSurfacePropertiesKey] == nil
+    if asks(kCVPixelBufferOpenGLCompatibilityKey), GLTextureFormat.of(pixelBuffer.pixelFormatType) == nil { return false }
+    return pixelBuffer.surface != nil || !asks(kCVPixelBufferMetalCompatibilityKey) && attributes[kCVPixelBufferIOSurfacePropertiesKey] == nil
 }
 
 /// The formats attributes allow: one, or any of an array; nil for any.
