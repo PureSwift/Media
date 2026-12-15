@@ -8,9 +8,9 @@ open class VTFrameProcessorFrame: NSObject, @unchecked Sendable {
 
     open private(set) var presentationTimeStamp: CMTime
 
-    /// Apple's is nil for a buffer without an IOSurface; there are none
-    /// here, so it's never nil.
+    /// Nil for a buffer that isn't an IOSurface's.
     public init?(buffer: CVPixelBuffer, presentationTimeStamp: CMTime) {
+        guard CVPixelBufferGetIOSurface(buffer) != nil else { return nil }
         self.buffer = buffer
         self.presentationTimeStamp = presentationTimeStamp
     }
@@ -36,7 +36,9 @@ open class VTFrameProcessorOpticalFlow: NSObject, @unchecked Sendable {
 
     open private(set) var backwardFlow: CVPixelBuffer
 
+    /// Nil for a buffer that isn't an IOSurface's.
     public init?(forwardFlow: CVPixelBuffer, backwardFlow: CVPixelBuffer) {
+        guard CVPixelBufferGetIOSurface(forwardFlow) != nil, CVPixelBufferGetIOSurface(backwardFlow) != nil else { return nil }
         self.forwardFlow = forwardFlow
         self.backwardFlow = backwardFlow
     }
