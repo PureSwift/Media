@@ -31,11 +31,26 @@ import VideoToolbox
         return CVReadOnlyPixelBuffer(unsafeBuffer: given)
     }
 
+    /// Apple's uses the Mac's encoder, and gives an error while others have
+    /// all of it, as on a busy machine: tries again for ten seconds.
+    private static func onceAvailable<T>(_ body: () async throws -> T) async throws -> T {
+        for _ in 0..<50 {
+            do {
+                return try await body()
+            } catch let error as NSError where error.domain == NSOSStatusErrorDomain && error.code == Int(kVTVideoEncoderNotAvailableNowErr) {
+                try await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+        return try await body()
+    }
+
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    @Test(arguments: [(0, 0), (-8, 4)]) func motion(dx: Int, dy: Int) async throws {
+    @Test(.serialized, arguments: [(0, 0), (-8, 4)]) func motion(dx: Int, dy: Int) async throws {
         for (size, width, height) in [(VTMotionEstimationSession.BlockSize.blockSize16x16, 16, 8), (.blockSize4x4, 64, 32)] {
-            let session = try VTMotionEstimationSession(width: 256, height: 128, motionVectorSize: size, useMultiPassSearch: true)
-            let motion = try await session.motion(of: Self.squares(movedBy: dx, dy), comparedTo: Self.squares(movedBy: 0, 0))
+            let motion = try await Self.onceAvailable {
+                let session = try VTMotionEstimationSession(width: 256, height: 128, motionVectorSize: size, useMultiPassSearch: true)
+                return try await session.motion(of: Self.squares(movedBy: dx, dy), comparedTo: Self.squares(movedBy: 0, 0))
+            }
             motion.motionVector.withUnsafeBuffer { buffer in
                 #expect(CVPixelBufferGetWidth(buffer) == width)
                 #expect(CVPixelBufferGetHeight(buffer) == height)
