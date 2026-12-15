@@ -155,6 +155,38 @@ import Testing
         AudioUnitUninitialize(unit)
     }
 
+    @Test func bussesAreObserved() throws {
+        let unit = try AUAudioUnit(componentDescription: Self.gain)
+        let first = try AUAudioUnitBus(format: Self.stereo), second = try AUAudioUnitBus(format: Self.stereo)
+        let busses = AUAudioUnitBusArray(audioUnit: unit, busType: .input, busses: [first, second])
+        let observer = Observer()
+        busses.addObserver(toAllBusses: observer, forKeyPath: "name", options: [.new, .old], context: nil)
+        first.name = "a"
+        second.name = "b"
+        second.name = "c"
+        #expect(observer.seen == ["name 0 nil a", "name 1 nil b", "name 1 b c"])
+        // Those that replace them are observed too.
+        let third = try AUAudioUnitBus(format: Self.stereo)
+        busses.replaceBusses([first, third])
+        observer.seen = []
+        third.name = "d"
+        second.name = "e"
+        #expect(observer.seen == ["name 1 nil d"])
+        busses.removeObserver(fromAllBusses: observer, forKeyPath: "name", context: nil)
+        first.name = "f"
+        #expect(observer.seen.count == 1)
+
+        observer.seen = []
+        busses.addObserver(toAllBusses: observer, forKeyPath: "name", options: [.initial, .new], context: nil)
+        #expect(observer.seen == ["name 0 nil f", "name 1 nil d"])
+        busses.removeObserver(fromAllBusses: observer, forKeyPath: "name", context: nil)
+        busses.addObserver(toAllBusses: observer, forKeyPath: "name", options: [.prior, .old], context: nil)
+        observer.seen = []
+        first.name = "g"
+        #expect(observer.seen == ["name 0 f nil prior", "name 0 f nil"])
+        busses.removeObserver(fromAllBusses: observer, forKeyPath: "name", context: nil)
+    }
+
     @Test func formatsAreDescribed() throws {
         #expect(Self.stereo.commonFormat == .pcmFormatFloat32)
         #expect(Self.stereo.isStandard && !Self.stereo.isInterleaved)
@@ -168,6 +200,37 @@ import Testing
         #expect(AVAudioFormat(standardFormatWithSampleRate: 48000, channelLayout: surround).channelCount == 6)
     }
 }
+
+/// What's told of changes.
+private final class Observer: NSObject {
+
+    var seen: [String] = []
+
+    private func see(_ key: String?, _ object: Any?, _ change: [NSKeyValueChangeKey: Any]?) {
+        func text(_ key: NSKeyValueChangeKey) -> String { change?[key] as? String ?? "nil" }
+        let isPrior = change?[.notificationIsPriorKey] != nil
+        seen.append("\(key ?? "") \((object as? AUAudioUnitBus)?.index ?? -1) \(text(.oldKey)) \(text(.newKey))\(isPrior ? " prior" : "")")
+    }
+
+    #if canImport(Darwin)
+    override func observeValue(
+        forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?
+    ) {
+        see(keyPath, object, change)
+    }
+    #endif
+}
+
+#if !canImport(Darwin)
+extension Observer: NSKeyValueObserver {
+
+    func observeValue(
+        forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?
+    ) {
+        see(keyPath, object, change)
+    }
+}
+#endif
 
 /// An effect that multiplies.
 private final class Gain: AUAudioUnit {
