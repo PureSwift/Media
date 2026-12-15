@@ -8,7 +8,7 @@ import Testing
 @MainActor @Suite(.serialized) struct TrackConformanceTests {
 
     @Test func anItemHasItsAssetsTracksOnceItsReady() async throws {
-        let movie = try ConformanceMovie(sound: true)
+        let movie = try await ConformanceMovie(sound: true)
         let item = AVPlayerItem(url: movie.url)
         #expect(item.tracks.isEmpty)
         let player = AVPlayer(playerItem: item)
@@ -34,7 +34,7 @@ import Testing
     }
 
     @Test func soundAloneHasOneTrack() async throws {
-        let movie = try ConformanceMovie(video: false, sound: true)
+        let movie = try await ConformanceMovie(video: false, sound: true)
         let item = AVPlayerItem(url: movie.url)
         let player = AVPlayer(playerItem: item)
         player.isMuted = true
@@ -45,7 +45,7 @@ import Testing
 
     /// Which tracks are disabled: the pictures', the sound's, or both.
     @Test(arguments: [[0], [1], [0, 1]]) func withTracksDisabledItPlaysOnAsItDid(disabled: [Int]) async throws {
-        let movie = try ConformanceMovie(sound: true)
+        let movie = try await ConformanceMovie(sound: true)
         let item = AVPlayerItem(url: movie.url)
         let player = AVPlayer(playerItem: item)
         player.isMuted = true
