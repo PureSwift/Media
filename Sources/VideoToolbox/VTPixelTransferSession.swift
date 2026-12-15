@@ -195,6 +195,23 @@ extension VTPixelTransferSession: VTPropertySession {
         kVTPixelTransferPropertyKey_RealTime,
     ].reduce(into: []) { $0.insert($1 as String) }
 
+    func copySupportedProperties() -> (status: OSStatus, properties: [String: Any]?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isInvalid else { return (kVTInvalidSessionErr, nil) }
+        var properties: [String: Any] = [:]
+        for key in Self.keys { properties[key] = describeProperty() }
+        properties[kVTPixelTransferPropertyKey_RealTime as String] = describeProperty(type: kVTPropertyType_Boolean)
+        properties[kVTPixelTransferPropertyKey_ScalingMode as String] = describeProperty(type: kVTPropertyType_Enumeration, values: [
+            kVTScalingMode_Normal as String, kVTScalingMode_CropSourceToCleanAperture as String,
+            kVTScalingMode_Letterbox as String, kVTScalingMode_Trim as String,
+        ])
+        properties[kVTPixelTransferPropertyKey_DestinationYCbCrMatrix as String] = describeProperty(type: kVTPropertyType_Enumeration, values: [
+            kVTPixelTransferYCbCrMatrix709, kVTPixelTransferYCbCrMatrix601, kVTPixelTransferYCbCrMatrix2020,
+        ])
+        return (noErr, properties)
+    }
+
     func copyProperty(_ key: String) -> (status: OSStatus, value: CFTypeRef?) {
         lock.lock()
         defer { lock.unlock() }
@@ -216,6 +233,7 @@ extension VTPixelTransferSession: VTPropertySession {
 // MARK: Functions
 
 /// A session that copies pictures between pixel buffers.
+@discardableResult
 public func VTPixelTransferSessionCreate(
     allocator: CFAllocator?,
     pixelTransferSessionOut: UnsafeMutablePointer<VTPixelTransferSession?>
@@ -227,6 +245,7 @@ public func VTPixelTransferSessionCreate(
 /// Copies `sourceBuffer`'s picture into `destinationBuffer`, in its format
 /// and at its size: `kVTPixelTransferNotSupportedErr` for formats it can't
 /// convert between.
+@discardableResult
 public func VTPixelTransferSessionTransferImage(
     _ session: VTPixelTransferSession,
     from sourceBuffer: CVPixelBuffer,
@@ -240,6 +259,7 @@ public func VTPixelTransferSessionInvalidate(_ session: VTPixelTransferSession) 
     session.invalidate()
 }
 
+@discardableResult
 public func VTPixelTransferSessionGetTypeID() -> CFTypeID {
     77
 }
