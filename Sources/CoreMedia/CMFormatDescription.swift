@@ -430,7 +430,7 @@ extension CMFormatDescription {
 
 /// A code's four characters, as Apple's descriptions print them: in
 /// quotes, or as hexadecimal if they aren't all printable.
-private func describe(_ code: FourCharCode) -> String {
+func describe(_ code: FourCharCode) -> String {
     let bytes = (0..<4).map { UInt8(truncatingIfNeeded: code >> (24 - 8 * $0)) }
     guard bytes.allSatisfy({ (0x20..<0x7F).contains($0) }) else {
         let hex = String(code, radix: 16)
