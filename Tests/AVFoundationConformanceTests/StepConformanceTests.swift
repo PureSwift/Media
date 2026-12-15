@@ -45,7 +45,7 @@ import QuartzCore
     }
 
     @Test(arguments: [false, true]) func itStepsByPictures(sound: Bool) async throws {
-        let movie = try ConformanceMovie(sound: sound)
+        let movie = try await ConformanceMovie(sound: sound)
         let item = AVPlayerItem(url: movie.url)
         #expect(!item.canStepForward)
         #expect(!item.canStepBackward)
@@ -137,7 +137,7 @@ import QuartzCore
     }
 
     @Test func soundAloneStepsAQuarterOfASecond() async throws {
-        let movie = try ConformanceMovie(video: false, sound: true)
+        let movie = try await ConformanceMovie(video: false, sound: true)
         let item = AVPlayerItem(url: movie.url)
         let player = AVPlayer(playerItem: item)
         player.isMuted = true
