@@ -20,7 +20,7 @@ import Testing
     }
 
     @Test func anItemIsOpened() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let item = AVPlayerItem(url: movie.url)
         #expect(item.status == .unknown)
         let player = AVPlayer(playerItem: item)
@@ -53,7 +53,7 @@ import Testing
         player.play()
         #expect(player.rate == 1)
         #expect(player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let item = AVPlayerItem(url: movie.url)
         player.replaceCurrentItem(with: item)
         #expect(player.currentItem === item)
@@ -66,7 +66,7 @@ import Testing
     }
 
     @Test func itPlaysToItsEndAndPauses() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let player = AVPlayer(url: movie.url)
         let item = try #require(player.currentItem)
         let ended = Shared(0)
@@ -106,7 +106,7 @@ import Testing
     }
 
     @Test func itPlaysAtARate() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let player = AVPlayer(url: movie.url)
         let item = try #require(player.currentItem)
         #expect(await eventually { item.status == .readyToPlay })
@@ -145,7 +145,7 @@ import Testing
     }
 
     @Test func ratesFarFromItsOwn() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let player = AVPlayer(url: movie.url)
         let item = try #require(player.currentItem)
         #expect(await eventually { item.status == .readyToPlay })
@@ -179,7 +179,7 @@ import Testing
     }
 
     @Test func itPlaysBackward() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let player = AVPlayer(url: movie.url)
         let item = try #require(player.currentItem)
         #expect(await eventually { item.status == .readyToPlay })
@@ -221,7 +221,7 @@ import Testing
     }
 
     @Test func toldToDoNothingAtItsStartItsTimeRunsOnBackward() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let player = AVPlayer(url: movie.url)
         player.actionAtItemEnd = .none
         let item = try #require(player.currentItem)
@@ -253,7 +253,7 @@ import Testing
     }
 
     @Test func itSeeks() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let player = AVPlayer(url: movie.url)
         let item = try #require(player.currentItem)
 
@@ -294,7 +294,7 @@ import Testing
     }
 
     @Test func itTellsTheTimeAsItPlays() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let player = AVPlayer(url: movie.url)
         let item = try #require(player.currentItem)
         #expect(await eventually { item.status == .readyToPlay })
@@ -320,7 +320,7 @@ import Testing
     }
 
     @Test func toldToDoNothingAtItsEndItsTimeRunsOn() async throws {
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let player = AVPlayer(url: movie.url)
         let item = try #require(player.currentItem)
         let ended = Shared(0)
@@ -384,7 +384,7 @@ import Testing
         #expect(failed.value == 0)
 
         // And plays what's put in its place.
-        let movie = try ConformanceMovie()
+        let movie = try await ConformanceMovie()
         let good = AVPlayerItem(url: movie.url)
         player.replaceCurrentItem(with: good)
         #expect(await eventually { player.timeControlStatus == .playing })
