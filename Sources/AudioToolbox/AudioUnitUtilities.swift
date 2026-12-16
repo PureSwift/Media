@@ -11,7 +11,7 @@ import Glibc
 ///
 /// What happens is told after the interval, on the listener's queue or run
 /// loop, and a parameter's changes since as its latest value.
-private final class EventListener: @unchecked Sendable {
+final class EventListener: @unchecked Sendable {
 
     /// What's listened for, whatever it is of: a unit's parameter or its
     /// property.
@@ -34,13 +34,18 @@ private final class EventListener: @unchecked Sendable {
         }
     }
 
-    struct Registration {
+    final class Registration: @unchecked Sendable {
         let object: UnsafeMutableRawPointer?
         let key: Key
+
+        init(object: UnsafeMutableRawPointer?, key: Key) {
+            self.object = object
+            self.key = key
+        }
     }
 
     struct Pending {
-        let object: UnsafeMutableRawPointer?
+        let registration: Registration
         let event: AudioUnitEvent
         var hostTime: UInt64
         var value: AudioUnitParameterValue
@@ -62,8 +67,8 @@ private final class EventListener: @unchecked Sendable {
 
     init(interval: Float32, granularity: Float32, handler: @escaping Handler,
          schedule: @escaping (TimeInterval, @escaping @Sendable () -> Void) -> Void) {
-        self.interval = TimeInterval(max(interval, 0))
-        self.granularity = UInt64(max(granularity, 0) * 1e9)
+        self.interval = interval.isFinite ? min(max(TimeInterval(interval), 0), Double(Int64.max / 1_000_000_000)) : 0
+        self.granularity = granularity > 0 ? UInt64(exactly: (Double(granularity) * 1e9).rounded()) ?? .max : 0
         self.handler = handler
         self.schedule = schedule
     }
@@ -97,23 +102,43 @@ private final class EventListener: @unchecked Sendable {
 
     func add(_ object: UnsafeMutableRawPointer?, _ event: AudioUnitEvent) -> OSStatus {
         let registration = Registration(object: object, key: Key(event))
-        lock.withLock { registrations.append(registration) }
+        let added = lock.withLock {
+            guard !isDisposed else { return false }
+            registrations.append(registration)
+            return true
+        }
+        guard added else { return kAudio_ParamError }
         guard event.mEventType == .propertyChange else { return noErr }
-        // A property's the unit tells of itself.
-        let reference = Unmanaged.passUnretained(self)
-        let event = event
-        return AudioUnitAddPropertyListener(registration.key.unit, registration.key.id, { _, _, _, scope, element in
-            let property = event.mArgument.mProperty
-            guard scope == property.mScope, element == property.mElement else { return }
-            reference.takeUnretainedValue().tell(event, value: 0)
-        }, reference.toOpaque())
+        // Use a distinct token per registration. Removal matches the
+        // property and token, including when scopes share a property ID.
+        let status = AudioUnitAddPropertyListener(registration.key.unit, registration.key.id,
+            { [weak self, weak registration] _, _, _, scope, element in
+                guard let registration, scope == registration.key.scope, element == registration.key.element else { return }
+                self?.tell(event, value: 0, only: registration)
+            }, Unmanaged.passUnretained(registration).toOpaque())
+        if status != noErr {
+            lock.withLock { registrations.removeAll { $0 === registration } }
+        }
+        return status
+    }
+
+    /// A unit may be disposed before its listeners.
+    static func detach(_ unit: AudioUnit) {
+        for listener in allLock.withLock({ all }) {
+            listener.lock.withLock {
+                listener.registrations.removeAll { $0.key.unit == unit }
+                listener.pending.removeAll { $0.registration.key.unit == unit }
+            }
+        }
     }
 
     func remove(_ object: UnsafeMutableRawPointer?, _ event: AudioUnitEvent) -> OSStatus {
         let key = Key(event)
         let removed: Registration? = lock.withLock {
             guard let index = registrations.firstIndex(where: { $0.object == object && $0.key == key }) else { return nil }
-            return registrations.remove(at: index)
+            let registration = registrations.remove(at: index)
+            pending.removeAll { $0.registration === registration }
+            return registration
         }
         guard let removed else { return kAudio_ParamError }
         stopListening(to: removed)
@@ -121,10 +146,9 @@ private final class EventListener: @unchecked Sendable {
     }
 
     private func stopListening(to registration: Registration) {
-        guard registration.key.type == AudioUnitEventType.propertyChange.rawValue,
-              !lock.withLock({ registrations.contains { $0.key == registration.key } }) else { return }
+        guard registration.key.type == AudioUnitEventType.propertyChange.rawValue else { return }
         AudioUnitRemovePropertyListenerWithUserData(
-            registration.key.unit, registration.key.id, { _, _, _, _, _ in }, Unmanaged.passUnretained(self).toOpaque())
+            registration.key.unit, registration.key.id, { _, _, _, _, _ in }, Unmanaged.passUnretained(registration).toOpaque())
     }
 
     // MARK: Telling
@@ -143,21 +167,23 @@ private final class EventListener: @unchecked Sendable {
         }
     }
 
-    func tell(_ event: AudioUnitEvent, value: AudioUnitParameterValue, skipping sender: UnsafeMutableRawPointer?? = nil) {
+    func tell(_ event: AudioUnitEvent, value: AudioUnitParameterValue, skipping sender: UnsafeMutableRawPointer?? = nil,
+              only target: Registration? = nil) {
         let key = Key(event)
         let now = AudioQueue.hostTime()
         lock.lock()
         for registration in registrations where registration.key == key {
+            if let target, target !== registration { continue }
             if let sender, sender == registration.object { continue }
             // A parameter's value takes the place of one told of just
             // before, with nothing in between.
             if event.mEventType == .parameterValueChange,
-               let index = pending.lastIndex(where: { $0.object == registration.object && Self.isSameParameter($0.event, key) }),
+               let index = pending.lastIndex(where: { $0.registration.object == registration.object && Self.isSameParameter($0.event, key) }),
                pending[index].event.mEventType == .parameterValueChange,
-               granularity == 0 || now - pending[index].hostTime < granularity {
+               granularity == 0 || now &- pending[index].hostTime < granularity {
                 pending[index].value = value
             } else {
-                pending.append(Pending(object: registration.object, event: event, hostTime: now, value: value))
+                pending.append(Pending(registration: registration, event: event, hostTime: now, value: value))
             }
         }
         let isNeeded = !pending.isEmpty && !isScheduled && !isDisposed
@@ -180,8 +206,10 @@ private final class EventListener: @unchecked Sendable {
             return isDisposed ? [] : pending
         }
         for item in events {
+            // An earlier callback may remove a registration or dispose the listener.
+            guard lock.withLock({ !isDisposed && registrations.contains { $0 === item.registration } }) else { continue }
             var event = item.event
-            handler(item.object, &event, item.hostTime, item.value)
+            handler(item.registration.object, &event, item.hostTime, item.value)
         }
     }
 }
@@ -294,6 +322,20 @@ public func AUParameterListenerNotify(
 }
 
 // MARK: - Listeners of events
+
+/// Schedule the delivery itself on a host runtime's queue or run loop.
+/// The host must execute each submitted closure once, even after disposal.
+@_spi(CAudioComponent)
+public func AUEventListenerCreateWithScheduler(
+    _ result: UnsafeMutablePointer<AUEventListenerRef?>, _ interval: Float32, _ granularity: Float32,
+    _ schedule: @escaping (TimeInterval, @escaping @Sendable () -> Void) -> Void,
+    _ handler: @escaping AUEventListenerBlock
+) -> OSStatus {
+    result.pointee = nil
+    guard interval.isFinite, interval >= 0, granularity.isFinite, granularity >= 0 else { return kAudio_ParamError }
+    result.pointee = EventListener(interval: interval, granularity: granularity, handler: handler, schedule: schedule).register()
+    return noErr
+}
 
 /// A listener to parameters, their gestures and properties, told on a queue.
 /// A parameter's changes closer than the granularity are told as one.
@@ -448,8 +490,11 @@ public func AUParameterFormatValue(
     guard let info = information(inParameter.pointee) else { return inTextBuffer }
     let largest = info.flags.contains(.flag_DisplayLogarithmic)
         ? abs(inParameterValue) : Double(max(abs(info.minValue), abs(info.maxValue)))
-    let whole = largest < 1 ? 1 : Int(log10(largest)) + 1
-    let text = String(format: "%.*f", max(Int(inDigits) - whole, 0), inParameterValue)
+    let whole = !largest.isFinite || largest < 1 ? 1 : Int(log10(largest)) + 1
+    // The caller supplies a 32-byte buffer. Use scientific notation when
+    // the whole part alone would exceed it.
+    var text = String(format: "%.*f", max(Int(min(inDigits, 28)) - whole, 0), inParameterValue)
+    if text.utf8.count >= 32 { text = String(format: "%.16e", inParameterValue) }
     _ = text.withCString { strcpy(inTextBuffer, $0) }
     return inTextBuffer
 }
