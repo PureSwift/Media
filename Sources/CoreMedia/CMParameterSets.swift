@@ -613,27 +613,32 @@ public func CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
 
 extension CMFormatDescription {
 
+    /// A number of its clean aperture; its fractions only repeat them.
+    private func apertureValue(_ key: CFString) -> Double? {
+        let aperture = extensionValues[kCMFormatDescriptionExtension_CleanAperture as String] as? NSDictionary
+        return (aperture?.object(forKey: key) as? NSNumber)?.doubleValue
+    }
+
+    /// The size of its clean aperture; nil if it has none or one that isn't
+    /// within the pictures' size.
+    var cleanApertureSize: (width: Double, height: Double)? {
+        guard let width = apertureValue(kCVImageBufferCleanApertureWidthKey), let height = apertureValue(kCVImageBufferCleanApertureHeightKey),
+            width > 0, height > 0, width <= Double(dimensions.width), height <= Double(dimensions.height)
+        else { return nil }
+        return (width, height)
+    }
+
     /// The part of the pictures to show, whose offsets are from the middle
-    /// of the whole; the whole without one.
+    /// of the whole; the whole without one, or if it reaches outside.
     public func cleanAperture(originIsAtTopLeft: Bool) -> CGRect {
-        let whole = CGSize(width: Double(dimensions.width), height: Double(dimensions.height))
-        guard let aperture = extensions[.cleanAperture]?.propertyListRepresentation as? NSDictionary else {
-            return CGRect(origin: CGPoint(x: 0, y: 0), size: whole)
+        let across = Double(dimensions.width), down = Double(dimensions.height)
+        if let (width, height) = cleanApertureSize {
+            let offset = apertureValue(kCVImageBufferCleanApertureVerticalOffsetKey) ?? 0
+            let x = (across - width) / 2 + (apertureValue(kCVImageBufferCleanApertureHorizontalOffsetKey) ?? 0)
+            let y = (down - height) / 2 + (originIsAtTopLeft ? offset : -offset)
+            if x >= 0, y >= 0, x + width <= across, y + height <= down { return CGRect(x: x, y: y, width: width, height: height) }
         }
-        let values = Extensions(aperture)
-        func value(_ key: CFString, _ rational: CFString) -> Double {
-            if let fraction = (values[rational] as? NSArray)?.compactMap({ ($0 as? NSNumber)?.doubleValue }), fraction.count == 2, fraction[1] != 0 {
-                return fraction[0] / fraction[1]
-            }
-            return (values[key] as? NSNumber)?.doubleValue ?? 0
-        }
-        let width = value(kCVImageBufferCleanApertureWidthKey, kCMFormatDescriptionKey_CleanApertureWidthRational)
-        let height = value(kCVImageBufferCleanApertureHeightKey, kCMFormatDescriptionKey_CleanApertureHeightRational)
-        let across = value(kCVImageBufferCleanApertureHorizontalOffsetKey, kCMFormatDescriptionKey_CleanApertureHorizontalOffsetRational)
-        let down = value(kCVImageBufferCleanApertureVerticalOffsetKey, kCMFormatDescriptionKey_CleanApertureVerticalOffsetRational)
-        return CGRect(
-            x: (Double(whole.width) - width) / 2 + across, y: (Double(whole.height) - height) / 2 + (originIsAtTopLeft ? down : -down),
-            width: width, height: height)
+        return CGRect(x: 0, y: 0, width: across, height: down)
     }
 
     /// The keys a description's extensions and an image buffer's
