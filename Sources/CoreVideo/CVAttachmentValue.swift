@@ -16,14 +16,14 @@ public struct CVAttachmentRawValue: Equatable, ExpressibleByDictionaryLiteral, @
     public typealias Value = (any CVAttachmentValueRepresentable)?
 
     /// What's attached.
-    var object: NSObject
+    package var object: NSObject
 
-    init(_ object: NSObject) {
+    package init(_ object: NSObject) {
         self.object = object
     }
 
     /// Nil for a value that isn't a property list's.
-    init?(any value: Any?) {
+    package init?(any value: Any?) {
         guard let object = value.flatMap(Self.object) else { return nil }
         self.object = object
     }
