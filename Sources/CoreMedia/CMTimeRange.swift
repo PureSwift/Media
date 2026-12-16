@@ -20,30 +20,20 @@ extension MediaTimeRange {
         contains(range)
     }
 
-    /// Apple's test: a length that is a number can't be negative, nor have
-    /// an epoch.
-    var isAppleValid: Bool {
-        start.isValid && duration.isValid && !(duration.isNumeric && (duration.value < 0 || duration.epoch != 0))
-    }
-
-    var isAppleEmpty: Bool { isAppleValid && duration.isNumeric && duration.value == 0 }
-
-    var appleEnd: CMTime { CMTime.sum(start, duration) }
-
     /// Whether times can be mapped from or to it: it starts at a number and
     /// has a length that is one.
-    var isMappable: Bool { isAppleValid && start.isNumeric && duration.isNumeric && duration.value > 0 }
+    var isMappable: Bool { isValid && start.isNumeric && duration.isNumeric && duration.value > 0 }
 }
 
-public func CMTIMERANGE_IS_VALID(_ range: CMTimeRange) -> Bool { range.isAppleValid }
+public func CMTIMERANGE_IS_VALID(_ range: CMTimeRange) -> Bool { range.isValid }
 
-public func CMTIMERANGE_IS_INVALID(_ range: CMTimeRange) -> Bool { !range.isAppleValid }
+public func CMTIMERANGE_IS_INVALID(_ range: CMTimeRange) -> Bool { !range.isValid }
 
 public func CMTIMERANGE_IS_INDEFINITE(_ range: CMTimeRange) -> Bool {
-    range.isAppleValid && (range.start.isIndefinite || range.duration.isIndefinite)
+    range.isIndefinite
 }
 
-public func CMTIMERANGE_IS_EMPTY(_ range: CMTimeRange) -> Bool { range.isAppleEmpty }
+public func CMTIMERANGE_IS_EMPTY(_ range: CMTimeRange) -> Bool { range.isEmpty }
 
 // MARK: - Making ranges
 
@@ -53,36 +43,28 @@ public func CMTimeRangeMake(start: CMTime, duration: CMTime) -> CMTimeRange {
 
 /// From one time up to another; invalid if the second is before the first.
 public func CMTimeRangeFromTimeToTime(start: CMTime, end: CMTime) -> CMTimeRange {
-    guard start.isValid, end.isValid, CMTime.appleCompare(end, start) >= 0 else { return .invalid }
-    return CMTimeRange(start: start, duration: CMTime.difference(end, start))
+    CMTimeRange(start: start, end: end)
 }
 
 public func CMTimeRangeGetEnd(_ range: CMTimeRange) -> CMTime {
-    range.appleEnd
+    range.end
 }
 
 /// The smallest range holding both.
 public func CMTimeRangeGetUnion(_ range: CMTimeRange, otherRange: CMTimeRange) -> CMTimeRange {
-    guard range.start.epoch == otherRange.start.epoch else { return .invalid }
-    let start = CMTime.earlier(otherRange.start, range.start)
-    let end = CMTime.later(otherRange.appleEnd, range.appleEnd)
-    return CMTimeRange(start: start, duration: CMTime.difference(end, start))
+    range.union(otherRange)
 }
 
 /// What the two have in common: the range at zero of no length if that's
 /// nothing.
 public func CMTimeRangeGetIntersection(_ range: CMTimeRange, otherRange: CMTimeRange) -> CMTimeRange {
-    guard range.start.epoch == otherRange.start.epoch else { return .invalid }
-    let start = CMTime.later(otherRange.start, range.start)
-    let end = CMTime.earlier(otherRange.appleEnd, range.appleEnd)
-    guard CMTime.appleCompare(end, start) > 0 else { return .zero }
-    return CMTimeRange(start: start, duration: CMTime.difference(end, start))
+    range.intersection(otherRange)
 }
 
 // MARK: - Testing ranges
 
 public func CMTimeRangeEqual(_ range1: CMTimeRange, _ range2: CMTimeRange) -> Bool {
-    CMTime.appleCompare(range1.start, range2.start) == 0 && CMTime.appleCompare(range1.duration, range2.duration) == 0
+    range1 == range2
 }
 
 public func CMTimeRangeContainsTime(_ range: CMTimeRange, time: CMTime) -> Bool {
@@ -90,10 +72,7 @@ public func CMTimeRangeContainsTime(_ range: CMTimeRange, time: CMTime) -> Bool 
 }
 
 public func CMTimeRangeContainsTimeRange(_ range: CMTimeRange, otherRange: CMTimeRange) -> Bool {
-    let end = range.appleEnd, otherEnd = otherRange.appleEnd
-    return otherRange.start.isValid && range.start.epoch == otherRange.start.epoch
-        && CMTime.appleCompare(range.start, otherRange.start) <= 0 && CMTime.appleCompare(otherRange.start, end) < 0
-        && CMTime.appleCompare(range.start, otherEnd) <= 0 && CMTime.appleCompare(otherEnd, end) <= 0
+    range.contains(otherRange)
 }
 
 // MARK: - Mapping times
@@ -132,8 +111,8 @@ public func CMTimeMapTimeFromRangeToRange(_ t: CMTime, fromRange: CMTimeRange, t
     guard fromRange.isMappable, toRange.isMappable else { return .invalid }
     guard t.isNumeric else { return t }
     guard t != fromRange.start else { return toRange.start }
-    let offset = CMTime.difference(t, fromRange.start)
-    return CMTime.sum(toRange.start, CMTimeMapDurationFromRangeToRange(offset, fromRange: fromRange, toRange: toRange))
+    let offset = t - fromRange.start
+    return toRange.start + CMTimeMapDurationFromRangeToRange(offset, fromRange: fromRange, toRange: toRange)
 }
 
 public func CMTimeMapDurationFromRangeToRange(_ dur: CMTime, fromRange: CMTimeRange, toRange: CMTimeRange) -> CMTime {
@@ -145,16 +124,16 @@ public func CMTimeMapDurationFromRangeToRange(_ dur: CMTime, fromRange: CMTimeRa
 /// The nearest time in the range; its end counts as in it.
 public func CMTimeClampToRange(_ time: CMTime, range: CMTimeRange) -> CMTime {
     let length = range.duration
-    guard range.isAppleValid, !range.isAppleEmpty, range.start.isNumeric, !length.isNegativeInfinity else { return .invalid }
+    guard range.isValid, !range.isEmpty, range.start.isNumeric, !length.isNegativeInfinity else { return .invalid }
     guard time.isValid, !time.isIndefinite else { return time }
-    return CMTime.earlier(CMTime.later(time, range.start), range.appleEnd)
+    return CMTime.earlier(CMTime.later(time, range.start), range.end)
 }
 
 /// The time in the range that a time past its end comes to if it starts over
 /// whenever it ends.
 public func CMTimeFoldIntoRange(_ time: CMTime, foldRange: CMTimeRange) -> CMTime {
     guard time.isNumeric, foldRange.isMappable else { return .invalid }
-    let offset = CMTime.difference(time, foldRange.start)
+    let offset = time - foldRange.start
     let multiple = Int64(offset.timescale) / CMTime.gcd(Int64(offset.timescale), Int64(foldRange.duration.timescale))
         * Int64(foldRange.duration.timescale)
     guard let timescale = Int32(exactly: multiple) else { return .invalid }
@@ -163,7 +142,7 @@ public func CMTimeFoldIntoRange(_ time: CMTime, foldRange: CMTimeRange) -> CMTim
     var folded = position
     folded.value = position.value % length.value
     if folded.value < 0 { folded.value += length.value }
-    return CMTime.sum(folded, foldRange.start)
+    return folded + foldRange.start
 }
 
 // MARK: - Dictionaries and descriptions
