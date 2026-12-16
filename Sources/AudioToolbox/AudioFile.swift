@@ -172,7 +172,7 @@ final class AudioFile {
         if !flags.contains(.eraseFile) { options |= O_EXCL }
         let descriptor = Glibc.open(url.path, options, 0o644)
         guard descriptor >= 0 else { return (errno == EEXIST ? -48 : kAudioFileUnspecifiedError, nil) }
-        return (noErr, create(AudioFileStorage(descriptor: descriptor), type, format, flags))
+        return create(AudioFileStorage(descriptor: descriptor), type, format, flags)
     }
 
     /// Whether a file of `type` can be made holding `format`.
@@ -186,11 +186,11 @@ final class AudioFile {
 
     /// A file of a type and format that go together.
     static func create(_ storage: AudioFileStorage, _ type: AudioFileTypeID, _ format: AudioStreamBasicDescription,
-                       _ flags: AudioFileFlags) -> AudioFile {
+                       _ flags: AudioFileFlags) -> (OSStatus, AudioFile?) {
         let aligned = !flags.contains(.dontPageAlignAudioData) || [kAudioFileM4AType, kAudioFileM4BType, kAudioFileMPEG4Type].contains(type)
         let file = AudioFile(type: type, layout: AudioFileLayout(format: format), storage: storage, readable: true, writable: true, aligned: aligned)
-        file.writeHeader()
-        return file
+        let status = file.writeHeader()
+        return (status, status == noErr ? file : nil)
     }
 
     /// The header, as the file is now.
@@ -204,13 +204,15 @@ final class AudioFile {
     }
 
     /// Writes the header, moving the audio along if it needs the room.
-    private func writeHeader() {
+    private func writeHeader() -> OSStatus {
         let header = header()
         if header.count != layout.dataOffset {
-            if layout.byteCount > 0 { storage.move(from: layout.dataOffset, to: Int64(header.count), count: layout.byteCount) }
+            if layout.byteCount > 0, !storage.move(from: layout.dataOffset, to: Int64(header.count), count: layout.byteCount) {
+                return kAudioFileUnspecifiedError
+            }
             layout.dataOffset = Int64(header.count)
         }
-        storage.write(header, at: 0)
+        return storage.write(header, at: 0) ? noErr : kAudioFileUnspecifiedError
     }
 
     /// Finishes a file written: its sizes, and what follows its audio.
@@ -224,7 +226,8 @@ final class AudioFile {
     /// Has the file in storage be as it is now.
     func finish() -> OSStatus {
         guard isWritable else { return kAudioFilePermissionsError }
-        writeHeader()
+        let status = writeHeader()
+        guard status == noErr else { return status }
         let end = layout.dataOffset + layout.byteCount
         var trailer: [UInt8] = []
         switch type {
@@ -237,8 +240,9 @@ final class AudioFile {
         default:
             trailer = MPEG4File.movie(layout)
         }
-        storage.write(trailer, at: end)
-        storage.truncate(to: end + Int64(trailer.count))
+        guard storage.write(trailer, at: end), storage.truncate(to: end + Int64(trailer.count)) else {
+            return kAudioFileUnspecifiedError
+        }
         return noErr
     }
 
@@ -394,8 +398,7 @@ final class AudioFile {
             guard hasCookie else { return kAudioFileInvalidChunkError }
             guard isWritable else { return kAudioFilePermissionsError }
             layout.cookie = Array(bytes)
-            writeHeader()
-            return noErr
+            return writeHeader()
         case kAudioFilePropertyPacketTableInfo:
             guard hasPacketTable else { return kAudioFileUnsupportedPropertyError }
             guard isWritable else { return kAudioFilePermissionsError }
@@ -482,8 +485,7 @@ extension AudioFile {
             guard ownChunk(id) == nil || !places.isEmpty else { return kAudioFileInvalidChunkError }
             layout.chunks.append(chunk)
         }
-        writeHeader()
-        return noErr
+        return writeHeader()
     }
 
     func remove(_ id: UInt32, _ index: UInt32) -> OSStatus {
@@ -492,8 +494,7 @@ extension AudioFile {
         let places = layout.chunks.indices.filter { layout.chunks[$0].id == id }
         guard index < places.count else { return kAudioFileInvalidChunkError }
         layout.chunks.remove(at: places[Int(index)])
-        writeHeader()
-        return noErr
+        return writeHeader()
     }
 }
 
