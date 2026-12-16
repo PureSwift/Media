@@ -16,7 +16,12 @@ public struct AudioUnitParameterEvent: @unchecked Sendable {
 
     public var parameter: AudioUnitParameterID
 
-    public var eventType: AUParameterEventType
+    // A Swift enum may use one byte. The C selector reads a full UInt32.
+    private var typeCode: UInt32 = 1
+    public var eventType: AUParameterEventType {
+        get { AUParameterEventType(rawValue: typeCode)! }
+        set { typeCode = newValue.rawValue }
+    }
 
     public var eventValues: AudioUnitParameterEvent.__Unnamed_union_eventValues
 
@@ -24,7 +29,7 @@ public struct AudioUnitParameterEvent: @unchecked Sendable {
         scope = 0
         element = 0
         parameter = 0
-        eventType = AUParameterEventType.parameterEvent_Immediate
+        typeCode = AUParameterEventType.parameterEvent_Immediate.rawValue
         eventValues = AudioUnitParameterEvent.__Unnamed_union_eventValues()
     }
 
@@ -38,7 +43,7 @@ public struct AudioUnitParameterEvent: @unchecked Sendable {
         self.scope = scope
         self.element = element
         self.parameter = parameter
-        self.eventType = eventType
+        self.typeCode = eventType.rawValue
         self.eventValues = eventValues
     }
 }
