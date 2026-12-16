@@ -15,17 +15,22 @@ public func MusicTrackGetSequence(_ inTrack: MusicTrack, _ outSequence: UnsafeMu
 /// Has a track play a node of the sequence's graph.
 @discardableResult
 public func MusicTrackSetDestNode(_ inTrack: MusicTrack, _ inNode: AUNode) -> OSStatus {
-    track(inTrack).node = inNode
-    track(inTrack).endpoint = nil
+    let object = track(inTrack)
+    object.sequence.lock.withLock {
+        object.node = inNode
+        object.endpoint = nil
+    }
     return noErr
 }
 
-/// Has a track go to an endpoint. Linux has no CoreMIDI, so nothing's sent
-/// there.
+/// Route this track to a CoreMIDI endpoint instead of a graph node.
 @discardableResult
 public func MusicTrackSetDestMIDIEndpoint(_ inTrack: MusicTrack, _ inEndpoint: MIDIEndpointRef) -> OSStatus {
-    track(inTrack).endpoint = inEndpoint
-    track(inTrack).node = nil
+    let object = track(inTrack)
+    object.sequence.lock.withLock {
+        object.endpoint = inEndpoint
+        object.node = nil
+    }
     return noErr
 }
 
