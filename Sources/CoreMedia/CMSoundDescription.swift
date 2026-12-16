@@ -562,9 +562,15 @@ extension CMFormatDescription {
             if let atom = codecAtom(name) {
                 cookie = wholeBox(name, atom)
                 guard let tag = dolbyLayoutTag(box: cookie) else { throw invalid }
+                // The code of its sample rate, which 3 isn't one of, and
+                // the stream's version or the code of its bit rate.
+                let rate = Int((isEnhanced ? cookie[10] : cookie[8]) >> 6)
+                guard rate < 3, isEnhanced || (cookie[9] & 3) << 3 | cookie[10] >> 5 <= 18 else { throw invalid }
+                description.mSampleRate = [48000, 44100, 32000][rate]
                 description.mFramesPerPacket = 1536
                 description.mChannelsPerFrame = tag & 0xFFFF
-                layout = CoreMedia.layout(tag: tag)
+                let version = cookie[10] >> 1 & 31
+                if !isEnhanced || version <= 8 || (11...16).contains(version) { layout = CoreMedia.layout(tag: tag) }
             } else if isEnhanced {
                 throw invalid
             }

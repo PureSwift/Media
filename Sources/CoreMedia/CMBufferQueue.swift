@@ -197,12 +197,12 @@ public final class CMBufferQueue: @unchecked Sendable {
 
     private func isTrue(_ trigger: Trigger) -> Bool {
         switch trigger.condition {
-        case kCMBufferQueueTrigger_WhenDurationBecomesLessThan: CMTime.appleCompare(duration, trigger.time) < 0
-        case kCMBufferQueueTrigger_WhenDurationBecomesLessThanOrEqualTo: CMTime.appleCompare(duration, trigger.time) <= 0
-        case kCMBufferQueueTrigger_WhenDurationBecomesGreaterThan: CMTime.appleCompare(duration, trigger.time) > 0
-        case kCMBufferQueueTrigger_WhenDurationBecomesGreaterThanOrEqualTo: CMTime.appleCompare(duration, trigger.time) >= 0
+        case kCMBufferQueueTrigger_WhenDurationBecomesLessThan: CMTime.compare(duration, trigger.time) < 0
+        case kCMBufferQueueTrigger_WhenDurationBecomesLessThanOrEqualTo: CMTime.compare(duration, trigger.time) <= 0
+        case kCMBufferQueueTrigger_WhenDurationBecomesGreaterThan: CMTime.compare(duration, trigger.time) > 0
+        case kCMBufferQueueTrigger_WhenDurationBecomesGreaterThanOrEqualTo: CMTime.compare(duration, trigger.time) >= 0
         case kCMBufferQueueTrigger_WhenDurationBecomesGreaterThanOrEqualToAndBufferCountBecomesGreaterThan:
-            CMTime.appleCompare(duration, trigger.time) >= 0 && items.count > trigger.threshold
+            CMTime.compare(duration, trigger.time) >= 0 && items.count > trigger.threshold
         case kCMBufferQueueTrigger_WhenDataBecomesReady: items.first.map { handlers.isDataReady?($0) ?? true } ?? false
         case kCMBufferQueueTrigger_WhenEndOfDataReached: ended && items.isEmpty
         case kCMBufferQueueTrigger_WhenBufferCountBecomesLessThan: items.count < trigger.threshold
@@ -231,7 +231,7 @@ public final class CMBufferQueue: @unchecked Sendable {
     private func look(at trigger: Trigger) -> Bool {
         if let time = watched(by: trigger) {
             defer { trigger.watched = time }
-            return CMTime.appleCompare(time, trigger.watched) != 0
+            return CMTime.compare(time, trigger.watched) != 0
         }
         let isTrue = isTrue(trigger)
         defer { trigger.wasTrue = isTrue }
@@ -303,7 +303,7 @@ public final class CMBufferQueue: @unchecked Sendable {
 
     /// How long its buffers last together.
     public var duration: CMTime {
-        lock.withLock { items.reduce(.zero) { CMTime.sum($0, handlers.getDuration($1)) } }
+        lock.withLock { items.reduce(.zero) { $0 + handlers.getDuration($1) } }
     }
 
     public var minDecodeTimeStamp: CMTime { lock.withLock { time(handlers.getDecodeTimeStamp, CMTime.earlier) } }
@@ -322,7 +322,7 @@ public final class CMBufferQueue: @unchecked Sendable {
     public var endPresentationTimeStamp: CMTime {
         lock.withLock {
             guard let getTime = handlers.getPresentationTimeStamp else { return .invalid }
-            return time({ CMTime.sum(getTime($0), self.handlers.getDuration($0)) }, CMTime.later)
+            return time({ getTime($0) + self.handlers.getDuration($0) }, CMTime.later)
         }
     }
 
@@ -570,7 +570,7 @@ private func sampleBufferCallbacks(sorted: Bool) -> UnsafePointer<CMBufferCallba
         compare: sorted
             ? { a, b, _ in
                 guard let a = a as? CMSampleBuffer, let b = b as? CMSampleBuffer else { return .compareEqualTo }
-                let order = CMTime.appleCompare(
+                let order = CMTime.compare(
                     CMSampleBufferGetOutputPresentationTimeStamp(a), CMSampleBufferGetOutputPresentationTimeStamp(b))
                 return order < 0 ? .compareLessThan : order > 0 ? .compareGreaterThan : .compareEqualTo
             } : nil,

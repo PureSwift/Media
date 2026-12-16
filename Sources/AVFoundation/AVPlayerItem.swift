@@ -310,7 +310,7 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
         if frameRate > 0 {
             // The picture it's in, and that many from it.
             let picture = (from.seconds * frameRate + 0.001).rounded(.down) + Double(stepCount)
-            target = CMTime(seconds: picture / frameRate, preferredTimescale: 90000)
+            target = CMTime(seconds: picture / frameRate, timescale: 90000)
         } else {
             target = from + CMTime(value: Int64(stepCount), timescale: 4)
         }

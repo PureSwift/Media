@@ -267,13 +267,43 @@ import Testing
         try failed.setDataReadiness(.failed(5))
         #expect(posted == ["ready", "failed 5"])
 
-        // One that waits for another says so too, by the time it's asked.
+        // One that waits for another says so too, once it's asked.
         let copied = try unready()
         let copy = try CMSampleBuffer(copying: copied)
         let observer = center.addObserver(forName: CMSampleBuffer.dataBecameReady, object: copy, queue: nil) { _ in posted.append("copy") }
         defer { center.removeObserver(observer) }
         try copied.setDataReadiness(.ready)
-        #expect(copy.dataReadiness == .ready && posted.last == "copy")
+        #expect(posted == ["ready", "failed 5"])
+        #expect(copy.dataReadiness == .ready && copy.dataReadiness == .ready)
+        #expect(posted == ["ready", "failed 5", "copy"])
+
+        // It doesn't if it's asked to make its data ready.
+        let silent = try unready(), follower = try CMSampleBuffer(copying: silent)
+        let another = center.addObserver(forName: CMSampleBuffer.dataBecameReady, object: follower, queue: nil) { _ in posted.append("follower") }
+        defer { center.removeObserver(another) }
+        try silent.setDataReadiness(.ready)
+        try follower.makeDataReady()
+        #expect(follower.dataReadiness == .ready && posted.count == 3)
+    }
+
+    @Test func itFailsOnceWhatItWaitsForIsInvalidated() throws {
+        let buffer = try unready(), copy = try CMSampleBuffer(copying: buffer)
+        #expect(copy.dataReadiness == .notReady)
+        try buffer.invalidate()
+        #expect(copy.dataReadiness == .failed(kCMSampleBufferError_DataCanceled))
+    }
+
+    @Test func aCountCanBeNegative() throws {
+        let buffer = try CMSampleBuffer(dataBuffer: nil, formatDescription: nil, numSamples: -1, sampleTimings: [], sampleSizes: [])
+        #expect(buffer.numSamples == -1 && buffer.totalSampleSize == 0)
+        #expect(try CMSampleBuffer(copying: buffer).numSamples == -1)
+        var needed = 9
+        #expect(CMSampleBufferGetSampleTimingInfoArray(buffer, entryCount: 0, arrayToFill: nil, entriesNeededOut: &needed)
+            == kCMSampleBufferError_BufferHasNoSampleTimingInfo)
+        #expect(needed == 0)
+        #expect(status {
+            _ = try CMSampleBuffer(dataBuffer: nil, formatDescription: nil, numSamples: 0, sampleTimings: [], sampleSizes: [1])
+        } == kCMSampleBufferError_InvalidEntryCount)
     }
 
     @Test func itIsGivenItsDataOnce() throws {

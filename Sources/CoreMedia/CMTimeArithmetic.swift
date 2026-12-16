@@ -1,76 +1,6 @@
 import Foundation
 
-// What Apple's functions of times give for infinities, indefinite times and
-// times too large for their scale, where MediaCore's operators differ.
-
 extension MediaTime {
-
-    /// Apple's order: an indefinite time is before positive infinity.
-    private static func rank(_ kind: Kind) -> Int {
-        switch kind {
-        case .negativeInfinity: 0
-        case .numeric: 1
-        case .indefinite: 2
-        case .positiveInfinity: 3
-        case .invalid: 4
-        }
-    }
-
-    static func appleCompare(_ a: CMTime, _ b: CMTime) -> Int32 {
-        guard a.isNumeric, b.isNumeric else {
-            let (a, b) = (rank(a.kind), rank(b.kind))
-            return a < b ? -1 : a > b ? 1 : 0
-        }
-        return a < b ? -1 : a == b ? 0 : 1
-    }
-
-    static func earlier(_ a: CMTime, _ b: CMTime) -> CMTime { appleCompare(a, b) <= 0 ? a : b }
-
-    static func later(_ a: CMTime, _ b: CMTime) -> CMTime { appleCompare(a, b) >= 0 ? a : b }
-
-    static func sum(_ a: CMTime, _ b: CMTime) -> CMTime {
-        switch (a.kind, b.kind) {
-        case (.invalid, _), (_, .invalid): return .invalid
-        case (.positiveInfinity, .negativeInfinity), (.negativeInfinity, .positiveInfinity): return .invalid
-        case (.positiveInfinity, _), (_, .positiveInfinity): return .positiveInfinity
-        case (.negativeInfinity, _), (_, .negativeInfinity): return .negativeInfinity
-        case (.indefinite, _), (_, .indefinite): return .indefinite
-        case (.numeric, .numeric): break
-        }
-        guard a.epoch == b.epoch || a.epoch == 0 || b.epoch == 0 else { return .invalid }
-        let multiple = Int64(a.timescale) / gcd(Int64(a.timescale), Int64(b.timescale)) * Int64(b.timescale)
-        let exact = multiple <= Int64(Int32.max)
-        var timescale = exact ? Int32(multiple) : 1_000_000_000
-        var rounded = a.hasBeenRounded || b.hasBeenRounded || !exact
-        while timescale > 0 {
-            let x = a.converted(to: timescale), y = b.converted(to: timescale)
-            if x.isNumeric, y.isNumeric {
-                let (value, overflow) = x.value.addingReportingOverflow(y.value)
-                if !overflow {
-                    var sum = CMTime(value: value, timescale: timescale)
-                    sum.hasBeenRounded = rounded
-                    sum.epoch = a.epoch == 0 ? b.epoch : a.epoch
-                    return sum
-                }
-            }
-            rounded = true
-            timescale /= 2
-        }
-        return a.value < 0 ? .negativeInfinity : .positiveInfinity
-    }
-
-    static func difference(_ a: CMTime, _ b: CMTime) -> CMTime {
-        var negated = b
-        switch b.kind {
-        case .positiveInfinity: negated.kind = .negativeInfinity
-        case .negativeInfinity: negated.kind = .positiveInfinity
-        case .numeric: negated.value = b.value == .min ? .max : -b.value
-        case .indefinite, .invalid: break
-        }
-        var result = sum(a, negated)
-        if a.isNumeric, b.isNumeric, a.epoch == b.epoch { result.epoch = 0 }
-        return result
-    }
 
     /// An infinity's, with its sign changed for a negative multiplier.
     private func signed(_ negative: Bool) -> CMTime {
@@ -114,7 +44,7 @@ extension MediaTime {
         case .numeric: break
         }
         guard !multiplier.isNaN else { return .invalid }
-        guard multiplier.isFinite else { return signed(multiplier < 0) }
+        guard multiplier.isFinite else { return value == 0 ? .invalid : signed(multiplier < 0) }
         if let whole = Int64(exactly: multiplier) { return multiplied(by: whole) }
         var timescale = max(1_000_000_000, self.timescale), halved = false
         while timescale > 0 {
@@ -190,11 +120,11 @@ public func CMTimeAbsoluteValue(_ time: CMTime) -> CMTime {
 }
 
 public func CMTimeMinimum(_ time1: CMTime, _ time2: CMTime) -> CMTime {
-    CMTime.earlier(time1, time2)
+    time1 < time2 ? time1 : time2
 }
 
 public func CMTimeMaximum(_ time1: CMTime, _ time2: CMTime) -> CMTime {
-    CMTime.later(time1, time2)
+    time1 >= time2 ? time1 : time2
 }
 
 // MARK: - Dictionaries and descriptions

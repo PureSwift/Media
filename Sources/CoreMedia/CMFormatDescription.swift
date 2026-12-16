@@ -269,14 +269,22 @@ public func CMVideoFormatDescriptionGetDimensions(_ videoDesc: CMVideoFormatDesc
     videoDesc.videoDimensions ?? CMVideoDimensions()
 }
 
-/// The size the pictures show at.
+/// The size the pictures show at: that of their clean aperture if asked,
+/// and with a width for square pixels if asked.
 public func CMVideoFormatDescriptionGetPresentationDimensions(
     _ videoDesc: CMVideoFormatDescription,
     usePixelAspectRatio: Bool,
     useCleanAperture: Bool
 ) -> CGSize {
-    let dimensions = CMVideoFormatDescriptionGetDimensions(videoDesc)
-    return CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
+    let dimensions = videoDesc.dimensions
+    var width = Double(dimensions.width), height = Double(dimensions.height)
+    if useCleanAperture, let size = videoDesc.cleanApertureSize { (width, height) = size }
+    if usePixelAspectRatio, let aspect = videoDesc.extensionValues[kCMFormatDescriptionExtension_PixelAspectRatio as String] as? NSDictionary {
+        let horizontal = (aspect.object(forKey: kCMFormatDescriptionKey_PixelAspectRatioHorizontalSpacing) as? NSNumber)?.doubleValue ?? 0
+        let vertical = (aspect.object(forKey: kCMFormatDescriptionKey_PixelAspectRatioVerticalSpacing) as? NSNumber)?.doubleValue ?? 0
+        if horizontal > 0, vertical > 0 { width *= horizontal / vertical }
+    }
+    return CGSize(width: width, height: height)
 }
 
 /// Whether an image buffer's pictures are what the description says: its

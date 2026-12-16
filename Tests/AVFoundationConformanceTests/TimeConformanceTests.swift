@@ -55,4 +55,58 @@ import Testing
         let empty = CMTimeMappingMakeEmpty(target: to)
         #expect(!empty.source.start.isValid && empty.target == to)
     }
+
+    @Test func secondsThatAreLeftOverAreDropped() {
+        #expect(same(CMTime(seconds: 0.29, preferredTimescale: 100), 28, 100, rounded: true))
+        #expect(same(CMTime(seconds: -0.29, preferredTimescale: 100), -28, 100, rounded: true))
+        #expect(same(CMTime(seconds: 1001.0 / 30000, preferredTimescale: 90000), 3003, 90000))
+        #expect(same(CMTimeMakeWithSeconds(1e18, preferredTimescale: 600), 9_000_000_000_000_000_000, 9))
+        #expect(same(CMTimeMakeWithSeconds(.nan, preferredTimescale: 600), 0, 600, rounded: true))
+        #expect(CMTimeMakeWithSeconds(1e30, preferredTimescale: 600) == .positiveInfinity)
+        #expect(!CMTime(seconds: 1, preferredTimescale: 0).isValid)
+    }
+
+    @Test func timesAreAddedUp() {
+        #expect(same(time(1, 1_000_000_007) + time(1, 999_999_937), 2, 1_000_000_000, rounded: true))
+        #expect(same(time(.max, 600) + time(1, 600), 4_611_686_018_427_387_905, 300, rounded: true))
+        #expect(same(time(0, 7) + time(1), 1, 10) && same(time(0, 7) - time(1), -1, 10))
+        #expect(same(time(0, 7) - time(0, 3), 0, 7) && same(time(0, 7) + time(0, 3), 0, 3))
+        #expect(same(time(0, 600) - time(.min, 600), 4_611_686_018_427_387_904, 300))
+        #expect(CMTime.indefinite + .positiveInfinity == .positiveInfinity)
+        #expect(!(CMTime.positiveInfinity - .positiveInfinity).isValid)
+        let late = CMTimeMakeWithEpoch(value: 1, timescale: 10, epoch: 1)
+        #expect((late + late).epoch == 0 && (late + time(1)).epoch == 1 && (late - late).epoch == 0)
+    }
+
+    @Test func timesComeInOrder() {
+        let ordered: [CMTime] = [.negativeInfinity, time(-1), .zero, time(1), CMTimeMakeWithEpoch(value: -5, timescale: 1, epoch: 1),
+            .indefinite, .positiveInfinity, .invalid]
+        for (first, second) in zip(ordered, ordered.dropFirst()) {
+            #expect(first < second && CMTimeCompare(first, second) == -1 && CMTimeCompare(second, first) == 1)
+        }
+        #expect(CMTimeMinimum(time(1), time(2, 20)).timescale == 20 && CMTimeMaximum(time(1), time(2, 20)).timescale == 10)
+    }
+
+    @Test func quickTimeRoundsByTheTimescales() {
+        #expect(same(time(1, 600).convertScale(601, method: .quickTime), 2, 601, rounded: true))
+        #expect(same(time(599, 600).convertScale(1, method: .quickTime), 0, 1, rounded: true))
+        #expect(same(time(-1, 600).convertScale(1, method: .quickTime), -1, 1, rounded: true))
+        #expect(same(time(-7, 30).convertScale(8, method: .quickTime), -1, 8, rounded: true))
+    }
+
+    @Test func rangesWithoutAnEnd() {
+        let everything = CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
+        let endless = CMTimeRange(start: time(3), duration: .positiveInfinity)
+        let unknown = CMTimeRange(start: time(1), duration: .indefinite)
+        #expect(everything.isValid && !everything.end.isValid && everything.containsTime(.positiveInfinity))
+        #expect(endless.end == .positiveInfinity && endless.containsTime(.indefinite) && !endless.containsTime(.positiveInfinity))
+        #expect(unknown.isIndefinite && unknown.containsTime(time(100)) && !unknown.containsTime(.indefinite))
+        #expect(endless.intersection(range(0, 10)) == range(3, 7))
+        #expect(endless.union(range(0, 10)) == CMTimeRange(start: .zero, duration: .positiveInfinity))
+        #expect(range(0, 10).intersection(range(20, 5)) == .zero)
+        #expect(!CMTimeRange(start: time(5), end: time(2)).isValid)
+        #expect(!CMTimeRange(start: time(1), end: CMTimeMakeWithEpoch(value: 5, timescale: 10, epoch: 1)).isValid)
+        #expect(CMTimeRange(start: time(3), duration: .negativeInfinity).isValid)
+        #expect(!range(5, -3).isValid && !range(5, -3).isEmpty)
+    }
 }

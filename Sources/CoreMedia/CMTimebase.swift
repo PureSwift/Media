@@ -91,14 +91,14 @@ public final class CMTimebase: @unchecked Sendable {
 
     fileprivate func time(whenParentIs time: CMTime) -> CMTime {
         guard ownRate != 0, time != reference else { return anchor }
-        return CMTime.sum(anchor, CMTime.difference(time, reference).multiplied(by: ownRate))
+        return anchor + (time - reference).multiplied(by: ownRate)
     }
 
     /// The parent's time when this one's is `time`; invalid if it's stopped.
     fileprivate func parentTime(when time: CMTime) -> CMTime {
         guard ownRate != 0 else { return .invalid }
         guard time != anchor else { return reference }
-        return CMTime.sum(reference, CMTime.difference(time, anchor).multiplied(by: 1 / ownRate))
+        return reference + (time - anchor).multiplied(by: 1 / ownRate)
     }
 
     func sourceTime(at time: CMTime) -> CMTime { time.isNumeric ? parentTime(when: time) : .invalid }
@@ -132,7 +132,7 @@ public final class CMTimebase: @unchecked Sendable {
             for (index, timebase) in family.enumerated() where after[index].0 != before[index].0 {
                 timebase.post(CMTimebase.effectiveRateChanged, at: after[index].1)
             }
-            for (index, timebase) in family.enumerated() where CMTime.appleCompare(after[index].1, before[index].1) != 0 {
+            for (index, timebase) in family.enumerated() where after[index].1 != before[index].1 {
                 timebase.post(CMTimebase.timeJumped, at: after[index].1)
             }
             for timebase in family {
@@ -229,7 +229,7 @@ public final class CMTimebase: @unchecked Sendable {
             timer.due = nil
             return timer.schedule(nil)
         }
-        let delay = max(CMTime.difference(fireTime, CMTimebase.time(of: self, at: now)).seconds / rate, 0)
+        let delay = max((fireTime - CMTimebase.time(of: self, at: now)).seconds / rate, 0)
         timer.due = host + delay * 1e9
         timer.schedule(delay)
     }

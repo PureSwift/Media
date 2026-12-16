@@ -14,7 +14,7 @@ extension CMSampleBuffer {
         if let packets = contents.packets { return packets }
         guard !contents.sizes.isEmpty else { return [] }
         var offset = 0
-        return (0..<contents.count).map {
+        return (0..<max(contents.count, 0)).map {
             let size = contents.size(at: $0)
             defer { offset += size }
             return AudioStreamPacketDescription(mStartOffset: Int64(offset), mVariableFramesInPacket: 0, mDataByteSize: UInt32(size))
@@ -114,7 +114,7 @@ public func CMSampleBufferSetDataBufferFromAudioBufferList(
     let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: bufferList))
     let size: Int
     if description.mFormatID == kAudioFormatLinearPCM {
-        size = contents.count * Int(description.mBytesPerFrame)
+        size = max(contents.count, 0) * Int(description.mBytesPerFrame)
         guard list.count == (try? sbuf.audioBufferCount().buffers) else { return kCMSampleBufferError_RequiredParameterMissing }
     } else {
         size = sbuf.totalSize

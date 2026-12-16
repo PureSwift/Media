@@ -113,4 +113,52 @@ import Testing
         #expect(ratio == ["HorizontalSpacing": 4, "VerticalSpacing": 3])
         #expect(format.cleanAperture(originIsAtTopLeft: true) == CGRect(x: 10, y: 5, width: 80, height: 50))
     }
+
+    /// A description of 720 by 480 pictures.
+    private func picture(_ extensions: [CMFormatDescription.Extensions.Key: CMFormatDescription.Extensions.Value]) throws -> CMFormatDescription {
+        var all = CMFormatDescription.Extensions()
+        for (key, value) in extensions { all[key] = value }
+        return try CMFormatDescription(videoCodecType: .h264, width: 720, height: 480, extensions: all)
+    }
+
+    @Test func picturesShowAtTheirAspectRatioAndCleanAperture() throws {
+        let format = try picture([
+            .pixelAspectRatio: .pixelAspectRatio(horizontalSpacing: 4, verticalSpacing: 3),
+            .cleanAperture: .cleanAperture(width: 600, height: 400, horizontalOffet: 10, verticalOffset: 5),
+        ])
+        #expect(format.presentationDimensions() == CGSize(width: 800, height: 400))
+        #expect(format.presentationDimensions(useCleanAperture: false) == CGSize(width: 960, height: 480))
+        #expect(format.presentationDimensions(usePixelAspectRatio: false) == CGSize(width: 600, height: 400))
+        #expect(format.presentationDimensions(usePixelAspectRatio: false, useCleanAperture: false) == CGSize(width: 720, height: 480))
+        #expect(format.cleanAperture(originIsAtTopLeft: true) == CGRect(x: 70, y: 45, width: 600, height: 400))
+        #expect(format.cleanAperture(originIsAtTopLeft: false) == CGRect(x: 70, y: 35, width: 600, height: 400))
+    }
+
+    @Test func anApertureOutsideThePictureIsAllOfIt() throws {
+        let whole = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let large = try picture([.cleanAperture: .cleanAperture(width: 800, height: 400, horizontalOffet: 0, verticalOffset: 0)])
+        #expect(large.presentationDimensions() == whole.size && large.cleanAperture(originIsAtTopLeft: true) == whole)
+        let aside = try picture([.cleanAperture: .cleanAperture(width: 716, height: 480, horizontalOffet: 10, verticalOffset: 0)])
+        #expect(aside.presentationDimensions() == CGSize(width: 716, height: 480))
+        #expect(aside.cleanAperture(originIsAtTopLeft: true) == whole)
+    }
+
+    @Test func dolbyAudioIsCheckedByItsBox() throws {
+        // `ac-3` at 48 kHz whose box ends in this.
+        func described(_ config: String) -> (OSStatus, CMFormatDescription?) {
+            let entry = data("0000002f61632d33000000000000ffff00000000000000000002001000000000bb8000000000000b64616333" + config)
+            var made: CMFormatDescription?
+            let status = entry.withUnsafeBytes {
+                CMAudioFormatDescriptionCreateFromBigEndianSoundDescriptionData(
+                    allocator: nil, bigEndianSoundDescriptionData: $0.bindMemory(to: UInt8.self).baseAddress!, size: entry.count,
+                    flavor: .isoFamily, formatDescriptionOut: &made)
+            }
+            return (status, made)
+        }
+        #expect(described("103dc0").1?.audioStreamBasicDescription?.mChannelsPerFrame == 6)
+        #expect(described("503dc0").1?.audioStreamBasicDescription?.mSampleRate == 44100)
+        // A bit rate and a sample rate that don't exist.
+        #expect(described("102fc0").0 == kCMFormatDescriptionBridgeError_InvalidSerializedSampleDescription)
+        #expect(described("d03dc0").0 == kCMFormatDescriptionBridgeError_InvalidSerializedSampleDescription)
+    }
 }
