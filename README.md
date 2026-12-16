@@ -40,6 +40,11 @@ Keep the client and ports alive while using them. Closing a client closes
 its ports and endpoints. Discovery through `MIDIClient.sources` and
 `MIDIClient.destinations` does not keep endpoints alive.
 
+On Linux, the separate `CoreMIDI` product maps numeric handles and packet
+lists onto these Swift clients and ports. Use `MusicSequenceSetMIDIEndpoint`
+to play a sequence through a virtual destination. MIDI 2 event lists can
+be constructed, but routing currently supports MIDI 1 messages only.
+
 ## MediaCore
 
 `MediaTime` is a whole number of units of `1 / timescale` seconds, exact
@@ -609,9 +614,9 @@ MusicPlayerStart(player!)
 A `CAClock` tells beats, bars, seconds and SMPTE times from each other as it
 runs, and follows MIDI clock and time code given to it. Sound banks (DLS
 and SoundFont) are read for their instruments. Where they differ from
-Apple's: with no instrument built in, a sequence without a graph of a
-program's own is silent; there are no MIDI endpoints to play to or follow;
-and a clock's tempo map applies past its first entry, where Apple's clock
+Apple's: sequences require an instrument graph or a virtual MIDI
+destination to produce output. External MIDI clock following is unavailable.
+A clock's tempo map applies past its first entry, where Apple's clock
 goes by that alone.
 
 System sounds (`AudioServicesPlaySystemSound`) play through SDL, the alert
