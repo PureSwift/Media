@@ -37,6 +37,24 @@ public typealias CFIndex = Int
 
 public typealias CFTypeID = UInt
 
+public typealias CFOptionFlags = UInt
+
+/// A length of time in seconds.
+public typealias CFTimeInterval = Double
+
+/// A date as seconds from the start of 2001.
+public typealias CFAbsoluteTime = CFTimeInterval
+
+/// How two values are ordered.
+public enum CFComparisonResult: CFIndex, Sendable {
+    case compareLessThan = -1
+    case compareEqualTo = 0
+    case compareGreaterThan = 1
+}
+
+/// A timer of a run loop's: Foundation's `Timer` here.
+public typealias CFRunLoopTimer = Timer
+
 /// A thread's loop of events, where callbacks can be sent: Foundation's
 /// `RunLoop` here.
 public typealias CFRunLoop = RunLoop
@@ -99,12 +117,40 @@ public func CFRangeMake(_ location: CFIndex, _ length: CFIndex) -> CFRange {
     CFRange(location: location, length: length)
 }
 
-/// Where memory comes from. There is one, the system's: `nil`, as Apple's
-/// `kCFAllocatorDefault` is. `kCFAllocatorNull` is the other this package
-/// knows: memory that is not to be freed.
+/// Where memory comes from. `nil`, as Apple's `kCFAllocatorDefault` is, is
+/// the system's. `kCFAllocatorNull` is for memory that is not to be freed,
+/// and a `CMMemoryPool` has one that uses memory again.
 public final class CFAllocator: Sendable {
 
-    fileprivate init() {}
+    private let take: (@Sendable (Int) -> UnsafeMutableRawPointer?)?
+
+    private let give: (@Sendable (UnsafeMutableRawPointer) -> Void)?
+
+    fileprivate init() {
+        (take, give) = (nil, nil)
+    }
+
+    /// An allocator of its own functions.
+    package init(
+        allocate: @escaping @Sendable (Int) -> UnsafeMutableRawPointer?, deallocate: @escaping @Sendable (UnsafeMutableRawPointer) -> Void
+    ) {
+        (take, give) = (allocate, deallocate)
+    }
+
+    package func allocate(_ size: Int) -> UnsafeMutableRawPointer? { take?(size) }
+
+    package func deallocate(_ memory: UnsafeMutableRawPointer) { give?(memory) }
+}
+
+/// New memory, which the allocator is to free; nil for no bytes.
+public func CFAllocatorAllocate(_ allocator: CFAllocator?, _ size: CFIndex, _ hint: CFOptionFlags) -> UnsafeMutableRawPointer? {
+    guard size > 0 else { return nil }
+    return if let allocator { allocator.allocate(size) } else { malloc(size) }
+}
+
+public func CFAllocatorDeallocate(_ allocator: CFAllocator?, _ ptr: UnsafeMutableRawPointer?) {
+    guard let ptr else { return }
+    if let allocator { allocator.deallocate(ptr) } else { free(ptr) }
 }
 
 /// The system's allocator.
@@ -120,6 +166,42 @@ public let kCFAllocatorNull: CFAllocator = CFAllocator()
 public let kCFBooleanTrue: CFBoolean = true as NSNumber
 
 public let kCFBooleanFalse: CFBoolean = false as NSNumber
+
+/// How a string's characters are encoded.
+public typealias CFStringEncoding = UInt32
+
+/// The encodings every system has.
+public enum CFStringBuiltInEncodings: CFStringEncoding, Sendable {
+
+    case macRoman = 0
+
+    case windowsLatin1 = 0x0500
+
+    case isoLatin1 = 0x0201
+
+    case nextStepLatin = 0x0B01
+
+    case ASCII = 0x0600
+
+    case UTF8 = 0x0800_0100
+
+    case nonLossyASCII = 0x0BFF
+
+    case UTF16 = 0x0100
+
+    case UTF16BE = 0x1000_0100
+
+    case UTF16LE = 0x1400_0100
+
+    case UTF32 = 0x0C00_0100
+
+    case UTF32BE = 0x1800_0100
+
+    case UTF32LE = 0x1C00_0100
+
+    /// The same as UTF-16's.
+    public static var unicode: CFStringBuiltInEncodings { .UTF16 }
+}
 
 // MARK: - MacTypes
 
