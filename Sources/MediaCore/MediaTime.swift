@@ -32,6 +32,11 @@ public struct MediaTime: Sendable {
     /// Whether arithmetic or a conversion rounded on the way to this time.
     public var hasBeenRounded: Bool
 
+    /// Which run of the timeline a number belongs to: a loop's second pass
+    /// starts over with a higher epoch. Numbers of a later epoch come after
+    /// all those of an earlier one. Nearly every time's is 0.
+    public var epoch: Int64
+
     /// `value / timescale` seconds; invalid if `timescale` isn't positive.
     public init(value: Int64, timescale: Int32) {
         guard timescale > 0 else {
@@ -42,6 +47,7 @@ public struct MediaTime: Sendable {
         self.timescale = timescale
         self.kind = .numeric
         self.hasBeenRounded = false
+        self.epoch = 0
     }
 
     /// The nearest time to `seconds` in units of `1 / timescale`; infinite
@@ -69,6 +75,7 @@ public struct MediaTime: Sendable {
         self.timescale = 0
         self.kind = kind
         self.hasBeenRounded = false
+        self.epoch = 0
     }
 
     public static let zero = MediaTime(value: 0, timescale: 1)
@@ -121,12 +128,13 @@ extension MediaTime {
         }
         var time = MediaTime(value: scaled, timescale: timescale)
         time.hasBeenRounded = hasBeenRounded || !exact
+        time.epoch = epoch
         return time
     }
 
     /// `value * multiplier / divisor`, rounded, and whether it was exact;
     /// nil if it doesn't fit 64 bits. `divisor` is positive.
-    static func scale(_ value: Int64, by multiplier: Int64, over divisor: Int64, rounding: Rounding) -> (Int64, Bool)? {
+    package static func scale(_ value: Int64, by multiplier: Int64, over divisor: Int64, rounding: Rounding) -> (Int64, Bool)? {
         let product = value.multipliedFullWidth(by: multiplier)
         let negative = product.high < 0
         // The magnitude, divided as unsigned 128 bits.
@@ -171,7 +179,7 @@ extension MediaTime {
         return (max(a, b), false)
     }
 
-    static func gcd(_ a: Int64, _ b: Int64) -> Int64 {
+    package static func gcd(_ a: Int64, _ b: Int64) -> Int64 {
         var (a, b) = (a.magnitude, b.magnitude)
         while b != 0 { (a, b) = (b, a % b) }
         return Int64(a)
@@ -189,6 +197,8 @@ extension MediaTime {
         case (.negativeInfinity, _), (_, .negativeInfinity): return .negativeInfinity
         case (.numeric, .numeric): break
         }
+        // Numbers of two epochs can't be added; a length has none.
+        guard lhs.epoch == rhs.epoch || lhs.epoch == 0 || rhs.epoch == 0 else { return .invalid }
         let (timescale, exact) = commonTimescale(lhs.timescale, rhs.timescale)
         let a = lhs.converted(to: timescale), b = rhs.converted(to: timescale)
         guard a.isNumeric else { return a }
@@ -197,6 +207,7 @@ extension MediaTime {
         guard !overflow else { return a.value < 0 ? .negativeInfinity : .positiveInfinity }
         var time = MediaTime(value: sum, timescale: timescale)
         time.hasBeenRounded = !exact || a.hasBeenRounded || b.hasBeenRounded
+        time.epoch = lhs.epoch == 0 ? rhs.epoch : lhs.epoch
         return time
     }
 
@@ -214,7 +225,10 @@ extension MediaTime {
     }
 
     public static func - (lhs: MediaTime, rhs: MediaTime) -> MediaTime {
-        lhs + -rhs
+        // Between two times of one epoch is a length, which has none.
+        var difference = lhs + -rhs
+        if lhs.isNumeric, rhs.isNumeric, lhs.epoch == rhs.epoch { difference.epoch = 0 }
+        return difference
     }
 
     public static func += (lhs: inout MediaTime, rhs: MediaTime) {
@@ -248,7 +262,7 @@ extension MediaTime {
 extension MediaTime: Comparable, Hashable {
 
     /// Times compare by what they mean, whatever their scales: negative
-    /// infinity, then numbers, positive infinity, indefinite and invalid
+    /// infinity, then numbers, by their epochs first, positive infinity, indefinite and invalid
     /// times, which equal each other.
     public static func < (lhs: MediaTime, rhs: MediaTime) -> Bool {
         compare(lhs, rhs) < 0
@@ -271,6 +285,7 @@ extension MediaTime: Comparable, Hashable {
         }
         let ranks = (rank(lhs.kind), rank(rhs.kind))
         guard ranks.0 == 1, ranks.1 == 1 else { return ranks.0 < ranks.1 ? -1 : ranks.0 > ranks.1 ? 1 : 0 }
+        guard lhs.epoch == rhs.epoch else { return lhs.epoch < rhs.epoch ? -1 : 1 }
         // a/b against c/d: a*d against c*b, exactly.
         let left = lhs.value.multipliedFullWidth(by: Int64(rhs.timescale))
         let right = rhs.value.multipliedFullWidth(by: Int64(lhs.timescale))
@@ -283,6 +298,7 @@ extension MediaTime: Comparable, Hashable {
     public func hash(into hasher: inout Hasher) {
         hasher.combine(kind)
         guard isNumeric else { return }
+        hasher.combine(epoch)
         let divisor = MediaTime.gcd(value, Int64(timescale))
         hasher.combine(value / divisor)
         hasher.combine(Int64(timescale) / divisor)
