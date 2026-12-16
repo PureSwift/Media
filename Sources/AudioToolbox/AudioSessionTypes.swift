@@ -9,4 +9,4 @@ public typealias AudioSessionInterruptionType = UInt32
 
 public typealias AudioSessionInterruptionListener = @Sendable (UnsafeMutableRawPointer?, UInt32) -> Void
 
-public typealias AudioSessionPropertyListener = @Sendable (UnsafeMutableRawPointer?, AudioSessionPropertyID, UInt32, UnsafeRawPointer?) -> Void
+public typealias AudioSessionPropertyListener = @convention(c) @Sendable (UnsafeMutableRawPointer?, AudioSessionPropertyID, UInt32, UnsafeRawPointer?) -> Void
