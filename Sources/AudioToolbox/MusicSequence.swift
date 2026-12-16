@@ -131,6 +131,7 @@ final class MusicTrackObject: @unchecked Sendable {
     init(_ sequence: MusicSequenceObject, isTempo: Bool = false) {
         self.sequence = sequence
         self.isTempo = isTempo
+        if !isTempo { endpoint = sequence.endpoint }
     }
 
     var reference: MusicTrack { MusicTrack(Unmanaged.passUnretained(self).toOpaque()) }
@@ -210,6 +211,7 @@ final class MusicSequenceObject: @unchecked Sendable {
     var userCallback: MusicSequenceUserCallback?
     var userData: UnsafeMutableRawPointer?
     var endpoint: MIDIEndpointRef?
+    var hostOutput: (@Sendable (MIDIEndpointRef?, AUNode?, [UInt8]) -> Void)?
     /// How many players have it.
     var players = 0
     /// Whether a file was read into it, which says more of it.
@@ -475,15 +477,26 @@ public func MusicSequenceGetAUGraph(_ inSequence: MusicSequence, _ outGraph: Uns
     return noErr
 }
 
-/// Has every track go to an endpoint. Linux has no CoreMIDI, so nothing's
-/// sent there.
+/// Install a host transport when the client owns the endpoint and graph
+/// namespaces. Delivery occurs on the player thread, outside sequence locks.
+@_spi(MIDIHost)
+public func MusicSequenceSetHostOutput(
+    _ handle: MusicSequence, _ send: (@Sendable (MIDIEndpointRef?, AUNode?, [UInt8]) -> Void)?
+) {
+    let object = sequence(handle)
+    object.lock.withLock { object.hostOutput = send }
+}
+
+/// Route existing and newly created tracks to the endpoint.
 @discardableResult
 public func MusicSequenceSetMIDIEndpoint(_ inSequence: MusicSequence, _ inEndpoint: MIDIEndpointRef) -> OSStatus {
     let sequence = sequence(inSequence)
-    sequence.endpoint = inEndpoint
-    for track in sequence.tracks {
-        track.endpoint = inEndpoint
-        track.node = nil
+    sequence.lock.withLock {
+        sequence.endpoint = inEndpoint
+        for track in sequence.tracks {
+            track.endpoint = inEndpoint
+            track.node = nil
+        }
     }
     return noErr
 }
