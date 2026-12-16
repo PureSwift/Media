@@ -80,6 +80,31 @@ import Testing
         #expect(read == samples)
     }
 
+    #if os(Linux)
+    @Test func storageFailuresAreReported() throws {
+        let storage = Storage()
+        defer { withExtendedLifetime(storage) {} }
+        var format = AudioStreamBasicDescription(
+            mSampleRate: 44100, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
+        var made: AudioFileID?
+        let shortWrite: AudioFile_WriteProc = { _, _, count, _, actual in
+            actual.pointee = count / 2
+            return noErr
+        }
+        #expect(AudioFileInitializeWithCallbacks(storage.reference, Self.read, shortWrite, Self.size, Self.resize,
+                                                 kAudioFileWAVEType, &format, [], &made) != noErr)
+        #expect(made == nil)
+        let refused: AudioFile_SetSizeProc = { _, _ in -1 }
+        #expect(AudioFileInitializeWithCallbacks(storage.reference, Self.read, Self.write, Self.size, refused,
+                                                 kAudioFileWAVEType, &format, [], &made) == noErr)
+        let file = try #require(made)
+        #expect(AudioFileOptimize(file) != noErr)
+        #expect(AudioFileClose(file) != noErr)
+    }
+    #endif
+
     @Test func itKnowsTheTypesOfExtensions() {
         var name = "wav" as CFString
         var size: UInt32 = 0
