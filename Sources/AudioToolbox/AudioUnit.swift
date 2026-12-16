@@ -842,7 +842,8 @@ public func AudioComponentInstanceNew(_ inComponent: AudioComponent, _ outInstan
 /// Ends a unit, stopping it first.
 @discardableResult
 public func AudioComponentInstanceDispose(_ inInstance: AudioComponentInstance) -> OSStatus {
-    unit(inInstance).dispose()
+    EventListener.detach(inInstance)
+    return unit(inInstance).dispose()
 }
 
 @discardableResult
