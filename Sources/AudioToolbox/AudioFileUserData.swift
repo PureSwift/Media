@@ -51,8 +51,9 @@ public func AudioFileInitializeWithCallbacks(
     guard checked == noErr else { return checked }
     let storage = AudioFileStorage(callbacks: .init(clientData: inClientData, read: inReadFunc, write: inWriteFunc,
                                                     size: inGetSizeFunc, setSize: inSetSizeFunc))
-    outAudioFile.pointee = AudioFile.create(storage, inFileType, inFormat.pointee, inFlags).retainedReference()
-    return noErr
+    let (status, file) = AudioFile.create(storage, inFileType, inFormat.pointee, inFlags)
+    outAudioFile.pointee = file?.retainedReference()
+    return status
 }
 
 // MARK: - User data
