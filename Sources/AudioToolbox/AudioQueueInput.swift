@@ -86,13 +86,16 @@ public func AudioQueueDeviceTranslateTime(
     let queue = queue(inAQ)
     guard queue.deviceStatus == noErr else { return queue.deviceStatus }
     let time = inTime.pointee
+    if time.mFlags.contains(.sampleTimeValid), !time.mSampleTime.isFinite { return kAudio_ParamError }
     let (samples, host): (Double, UInt64)
     if time.mFlags.contains(.hostTimeValid) {
         host = time.mHostTime
         samples = time.mFlags.contains(.sampleTimeValid) ? time.mSampleTime : Double(host) / 1e9 * queue.deviceRate
     } else if time.mFlags.contains(.sampleTimeValid) {
         samples = time.mSampleTime
-        host = UInt64(max(samples / queue.deviceRate * 1e9, 0))
+        let ticks = max(samples / queue.deviceRate * 1e9, 0)
+        guard ticks < 0x1p64 else { return kAudio_ParamError }
+        host = UInt64(ticks)
     } else {
         return kAudio_ParamError
     }
@@ -118,7 +121,9 @@ public func AudioQueueDeviceGetNearestStartTime(
     let soonest = now.mSampleTime + 1024
     if asked.mSampleTime < soonest {
         asked.mSampleTime = soonest
-        asked.mHostTime = UInt64(soonest / queue(inAQ).deviceRate * 1e9)
+        let ticks = soonest / queue(inAQ).deviceRate * 1e9
+        guard ticks >= 0, ticks < 0x1p64 else { return kAudio_ParamError }
+        asked.mHostTime = UInt64(ticks)
     }
     asked.mRateScalar = 1
     asked.mFlags = [.sampleTimeValid, .hostTimeValid, .rateScalarValid]
