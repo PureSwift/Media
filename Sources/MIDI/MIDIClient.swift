@@ -1,7 +1,7 @@
 import Foundation
 
-/// A process-local MIDI client. Keep the ports and endpoints you create alive.
-/// Callbacks run synchronously on the sender's thread, outside registry locks.
+/// A MIDI client. Keep the ports and virtual endpoints you create alive.
+/// Virtual deliveries run on the sender's thread. ALSA deliveries run on a receive thread.
 public final class MIDIClient: Sendable {
     public let name: String
     private let state = ClientState()
@@ -14,8 +14,8 @@ public final class MIDIClient: Sendable {
 
     public var isClosed: Bool { state.isClosed }
 
-    public static var sources: [MIDISource] { directory.live().compactMap { $0 as? MIDISource } }
-    public static var destinations: [MIDIDestination] { directory.live().compactMap { $0 as? MIDIDestination } }
+    public static var sources: [MIDISource] { directory.live().compactMap { $0 as? MIDISource } + devices.flatMap(\.sources) }
+    public static var destinations: [MIDIDestination] { directory.live().compactMap { $0 as? MIDIDestination } + devices.flatMap(\.destinations) }
 
     public func makeSource(name: String) throws -> MIDISource {
         try state.add(MIDISource(name: name))
@@ -88,16 +88,21 @@ private final class ClientState: @unchecked Sendable {
     }
 }
 
-/// A virtual source. Any connected input can receive a publication.
+/// A MIDI source. Any connected input can receive its messages.
 public final class MIDISource: Resource, @unchecked Sendable {
     public let name: String
     private let lock = NSLock()
     private var inputs: [WeakResource]? = []
-    fileprivate init(name: String) { self.name = name }
+    private let subscribe: (@Sendable (MIDISource) throws -> Void)?
+    init(name: String, subscribe: (@Sendable (MIDISource) throws -> Void)? = nil) {
+        self.name = name
+        self.subscribe = subscribe
+    }
     public var isClosed: Bool { lock.withLock { inputs == nil } }
     public func close() { lock.withLock { inputs = nil } }
 
     fileprivate func connect(_ port: MIDIInputPort) throws {
+        try subscribe?(self)
         try lock.withLock {
             guard inputs != nil else { throw MIDIError.closed }
             inputs?.removeAll { $0.value == nil }
@@ -116,6 +121,11 @@ public final class MIDISource: Resource, @unchecked Sendable {
     public func publish(_ message: MIDIMessage) throws { try publish([message]) }
 
     public func publish(_ messages: [MIDIMessage]) throws {
+        guard subscribe == nil else { throw MIDIError.invalidEndpoint }
+        try deliver(messages)
+    }
+
+    func deliver(_ messages: [MIDIMessage]) throws {
         guard let snapshot = lock.withLock({ inputs }) else { throw MIDIError.closed }
         for entry in snapshot {
             guard let input = entry.value as? MIDIInputPort,
@@ -162,9 +172,11 @@ public final class MIDIInputPort: Resource, @unchecked Sendable {
 public final class MIDIDestination: Resource, @unchecked Sendable {
     public let name: String
     private let lock = NSLock()
-    private var handler: (@Sendable ([MIDIMessage]) -> Void)?
-    fileprivate init(name: String, receive: @escaping @Sendable ([MIDIMessage]) -> Void) {
+    private var handler: (@Sendable ([MIDIMessage]) throws -> Void)?
+    private let flushOutput: (@Sendable () throws -> Void)?
+    init(name: String, flush: (@Sendable () throws -> Void)? = nil, receive: @escaping @Sendable ([MIDIMessage]) throws -> Void) {
         self.name = name
+        self.flushOutput = flush
         handler = receive
     }
     public var isClosed: Bool { lock.withLock { handler == nil } }
@@ -177,11 +189,17 @@ public final class MIDIDestination: Resource, @unchecked Sendable {
         withExtendedLifetime(old) {}
     }
 
+    /// Cancels pending messages for this destination. Virtual delivery is immediate.
+    public func flush() throws {
+        guard !isClosed else { throw MIDIError.closed }
+        try flushOutput?()
+    }
+
     public func send(_ message: MIDIMessage) throws { try send([message]) }
 
     public func send(_ messages: [MIDIMessage]) throws {
         guard let callback = lock.withLock({ handler }) else { throw MIDIError.closed }
-        callback(messages)
+        try callback(messages)
     }
 }
 
