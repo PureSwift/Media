@@ -36,7 +36,9 @@ jobs:
     runs-on: ubuntu-latest
     # Debian 13, for its FFmpeg 7.1 and SDL 3.2, and Swift 6.4, which
     # PureSwift/Cacao needs.
-    container: swift:6.4-trixie
+    # From Amazon's copy of Docker's official images, as Docker Hub can
+    # refuse GitHub's runners.
+    container: public.ecr.aws/docker/library/swift:6.4-trixie
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
