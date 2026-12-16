@@ -31,6 +31,22 @@ public final class MIDIClient: Sendable {
         try state.add(MIDIInputPort(name: name, receive: receive))
     }
 
+    public func makeEventSource(name: String, protocol version: MIDIProtocolVersion) throws -> MIDISource {
+        try state.add(MIDISource(name: name, eventProtocol: version))
+    }
+
+    public func makeEventDestination(name: String, protocol version: MIDIProtocolVersion,
+        receive: @escaping @Sendable ([MIDIUniversalPacket]) -> Void
+    ) throws -> MIDIDestination {
+        try state.add(MIDIDestination(name: name, eventProtocol: version, receiveEvents: receive))
+    }
+
+    public func makeEventInputPort(name: String, protocol version: MIDIProtocolVersion,
+        receive: @escaping @Sendable (MIDISource, [MIDIUniversalPacket]) -> Void
+    ) throws -> MIDIInputPort {
+        try state.add(MIDIInputPort(name: name, eventProtocol: version, receiveEvents: receive))
+    }
+
     public func makeOutputPort(name: String) throws -> MIDIOutputPort {
         try state.add(MIDIOutputPort(name: name))
     }
@@ -94,14 +110,18 @@ public final class MIDISource: Resource, @unchecked Sendable {
     private let lock = NSLock()
     private var inputs: [WeakResource]? = []
     private let subscribe: (@Sendable (MIDISource) throws -> Void)?
-    init(name: String, subscribe: (@Sendable (MIDISource) throws -> Void)? = nil) {
+    public let eventProtocol: MIDIProtocolVersion?
+    init(name: String, eventProtocol: MIDIProtocolVersion? = nil,
+         subscribe: (@Sendable (MIDISource) throws -> Void)? = nil) {
         self.name = name
+        self.eventProtocol = eventProtocol
         self.subscribe = subscribe
     }
     public var isClosed: Bool { lock.withLock { inputs == nil } }
     public func close() { lock.withLock { inputs = nil } }
 
     fileprivate func connect(_ port: MIDIInputPort) throws {
+        guard port.eventProtocol == eventProtocol else { throw MIDIError.protocolMismatch }
         try subscribe?(self)
         try lock.withLock {
             guard inputs != nil else { throw MIDIError.closed }
@@ -121,16 +141,25 @@ public final class MIDISource: Resource, @unchecked Sendable {
     public func publish(_ message: MIDIMessage) throws { try publish([message]) }
 
     public func publish(_ messages: [MIDIMessage]) throws {
-        guard subscribe == nil else { throw MIDIError.invalidEndpoint }
+        guard subscribe == nil, eventProtocol == nil else { throw MIDIError.invalidEndpoint }
         try deliver(messages)
     }
 
+    public func publishEvents(_ packets: [MIDIUniversalPacket]) throws {
+        guard eventProtocol != nil else { throw MIDIError.protocolMismatch }
+        try forEachInput { $0.receiveEvents(from: self, packets) }
+    }
+
     func deliver(_ messages: [MIDIMessage]) throws {
+        try forEachInput { $0.receive(from: self, messages) }
+    }
+
+    private func forEachInput(_ body: (MIDIInputPort) -> Void) throws {
         guard let snapshot = lock.withLock({ inputs }) else { throw MIDIError.closed }
         for entry in snapshot {
             guard let input = entry.value as? MIDIInputPort,
                   lock.withLock({ inputs?.contains { $0 === entry } == true }) else { continue }
-            input.receive(from: self, messages)
+            body(input)
         }
     }
 }
@@ -138,17 +167,26 @@ public final class MIDISource: Resource, @unchecked Sendable {
 public final class MIDIInputPort: Resource, @unchecked Sendable {
     public let name: String
     private let lock = NSLock()
+    public let eventProtocol: MIDIProtocolVersion?
     private var handler: (@Sendable (MIDISource, [MIDIMessage]) -> Void)?
+    private var eventHandler: (@Sendable (MIDISource, [MIDIUniversalPacket]) -> Void)?
     fileprivate init(name: String, receive: @escaping @Sendable (MIDISource, [MIDIMessage]) -> Void) {
         self.name = name
+        eventProtocol = nil
         handler = receive
     }
-    public var isClosed: Bool { lock.withLock { handler == nil } }
+    fileprivate init(name: String, eventProtocol: MIDIProtocolVersion,
+                     receiveEvents: @escaping @Sendable (MIDISource, [MIDIUniversalPacket]) -> Void) {
+        self.name = name
+        self.eventProtocol = eventProtocol
+        eventHandler = receiveEvents
+    }
+    public var isClosed: Bool { lock.withLock { handler == nil && eventHandler == nil } }
     public func close() {
         // Releasing a callback can release the owning client.
         let old = lock.withLock {
-            defer { handler = nil }
-            return handler
+            defer { handler = nil; eventHandler = nil }
+            return (handler, eventHandler)
         }
         withExtendedLifetime(old) {}
     }
@@ -163,6 +201,11 @@ public final class MIDIInputPort: Resource, @unchecked Sendable {
         try source.disconnect(self)
     }
 
+    fileprivate func receiveEvents(from source: MIDISource, _ packets: [MIDIUniversalPacket]) {
+        let callback = lock.withLock { eventHandler }
+        callback?(source, packets)
+    }
+
     fileprivate func receive(from source: MIDISource, _ messages: [MIDIMessage]) {
         let callback = lock.withLock { handler }
         callback?(source, messages)
@@ -173,18 +216,28 @@ public final class MIDIDestination: Resource, @unchecked Sendable {
     public let name: String
     private let lock = NSLock()
     private var handler: (@Sendable ([MIDIMessage]) throws -> Void)?
+    public let eventProtocol: MIDIProtocolVersion?
+    private var eventHandler: (@Sendable ([MIDIUniversalPacket]) -> Void)?
     private let flushOutput: (@Sendable () throws -> Void)?
     init(name: String, flush: (@Sendable () throws -> Void)? = nil, receive: @escaping @Sendable ([MIDIMessage]) throws -> Void) {
         self.name = name
         self.flushOutput = flush
+        eventProtocol = nil
         handler = receive
     }
-    public var isClosed: Bool { lock.withLock { handler == nil } }
+    fileprivate init(name: String, eventProtocol: MIDIProtocolVersion,
+                     receiveEvents: @escaping @Sendable ([MIDIUniversalPacket]) -> Void) {
+        self.name = name
+        self.eventProtocol = eventProtocol
+        flushOutput = nil
+        eventHandler = receiveEvents
+    }
+    public var isClosed: Bool { lock.withLock { handler == nil && eventHandler == nil } }
     public func close() {
         // Releasing a callback can release the owning client.
         let old = lock.withLock {
-            defer { handler = nil }
-            return handler
+            defer { handler = nil; eventHandler = nil }
+            return (handler, eventHandler)
         }
         withExtendedLifetime(old) {}
     }
@@ -197,7 +250,14 @@ public final class MIDIDestination: Resource, @unchecked Sendable {
 
     public func send(_ message: MIDIMessage) throws { try send([message]) }
 
+    public func sendEvents(_ packets: [MIDIUniversalPacket]) throws {
+        guard eventProtocol != nil else { throw MIDIError.protocolMismatch }
+        guard let callback = lock.withLock({ eventHandler }) else { throw MIDIError.closed }
+        callback(packets)
+    }
+
     public func send(_ messages: [MIDIMessage]) throws {
+        guard eventProtocol == nil else { throw MIDIError.protocolMismatch }
         guard let callback = lock.withLock({ handler }) else { throw MIDIError.closed }
         try callback(messages)
     }
@@ -212,6 +272,11 @@ public final class MIDIOutputPort: Resource, @unchecked Sendable {
     public func close() { lock.withLock { closed = true } }
 
     public func send(_ message: MIDIMessage, to destination: MIDIDestination) throws { try send([message], to: destination) }
+
+    public func sendEvents(_ packets: [MIDIUniversalPacket], to destination: MIDIDestination) throws {
+        guard !isClosed else { throw MIDIError.closed }
+        try destination.sendEvents(packets)
+    }
 
     public func send(_ messages: [MIDIMessage], to destination: MIDIDestination) throws {
         guard !isClosed else { throw MIDIError.closed }
