@@ -67,6 +67,31 @@ import Testing
         return made
     }
 
+    #if os(Linux)
+    @Test func deviceClockRange() throws {
+        let log = Log()
+        let queue = try make(Self.pcm(48000), log)
+        defer {
+            AudioQueueDispose(queue, true)
+            withExtendedLifetime(log) {}
+        }
+        var request = AudioTimeStamp()
+        request.mFlags = [.sampleTimeValid]
+        var host = AudioTimeStamp()
+        host.mFlags = [.hostTimeValid]
+        #expect(AudioQueueDeviceGetCurrentTime(queue, &host) == kAudioHardwareNotRunningError)
+        #expect(AudioQueueStart(queue, nil) == noErr)
+        request.mSampleTime = 48000
+        #expect(AudioQueueDeviceTranslateTime(queue, &request, &host) == noErr)
+        #expect(host.mHostTime == 1_000_000_000)
+        for value in [Double.infinity, .nan, .greatestFiniteMagnitude] {
+            request.mSampleTime = value
+            #expect(AudioQueueDeviceTranslateTime(queue, &request, &host) == kAudio_ParamError)
+            #expect(AudioQueueDeviceGetNearestStartTime(queue, &request, 0) == kAudio_ParamError)
+        }
+    }
+    #endif
+
     /// A buffer of `frames` frames, tagged, each 16-bit sample its frame's
     /// number plus `base`, negated on the second channel.
     private func buffer(_ queue: AudioQueueRef, tag: Int, frames: Int, channels: Int = 2, base: Int = 0) throws -> AudioQueueBufferRef {
