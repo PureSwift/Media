@@ -36,6 +36,7 @@ let package = Package(
         .visionOS(.v2),
     ],
     products: [
+        .library(name: "MIDI", targets: ["MIDI"]),
         .library(name: "MediaCore", targets: ["MediaCore"]),
         .library(name: "PixelBuffers", targets: ["PixelBuffers"]),
         .library(name: "VideoCodec", targets: ["VideoCodec"]),
@@ -48,6 +49,8 @@ let package = Package(
         .package(url: "https://github.com/PureSwift/SDL.git", branch: "master"),
     ] + appleDependencies,
     targets: [
+        .target(name: "MIDI"),
+        .testTarget(name: "MIDITests", dependencies: ["MIDI"]),
         .target(name: "MediaCore"),
         .target(name: "PixelBuffers", dependencies: ["MediaCore"]),
         // FFmpeg's libavcodec and libavutil, from the system.

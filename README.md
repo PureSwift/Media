@@ -5,6 +5,7 @@ any platform Swift does.
 
 | Target | What it is |
 | --- | --- |
+| `MIDI` | Swift MIDI 1 messages, clients, ports and virtual endpoints. |
 | `MediaCore` | Media time and time ranges, media and codec types, color, format descriptions, and sample buffers: the values the other targets pass around. No dependencies. |
 | `PixelBuffers` | Pictures in memory or in GPU buffers shared as dma-bufs, in packed and planar formats (BGRA, RGBA, NV12, I420, P010, gray, and the rest of FFmpeg's in memory), with their color, and pools that reuse them. |
 | `VideoCodec` | Decoding coded video (H.264, HEVC, AV1, VP8, VP9, MPEG-4, MPEG-2, MPEG-1, H.263, VC-1, Theora, JPEG, ProRes) to pixel buffers, and encoding pixel buffers, on FFmpeg's libavcodec; converting pictures between formats and sizes, on libswscale. |
@@ -13,6 +14,31 @@ any platform Swift does.
 | `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses; `SDLAudioRenderer`, which asks a closure for PCM as SDL needs it; and `SDLAudioRecorder`, which gives one what a device records. |
 | `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession`, `VTPixelTransferSession` and `VTPixelRotationSession`, `AudioConverter`, `AudioFormat`, `AudioFile` and `ExtAudioFile`, `AudioFileStream`, `AudioQueue`, `AudioUnit`, `AUGraph` and `AUAudioUnit`, `MusicSequence` and `MusicPlayer`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
+
+## MIDI
+
+Use the Swift `MIDI` product for process-local routing without a device.
+Channels are numbered 0 through 15. A timestamp is carried with the bytes.
+Delivery runs immediately on the sender's thread.
+
+```swift
+import MIDI
+
+let client = MIDIClient(name: "Editor")
+defer { client.close() }
+let synth = try client.makeDestination(name: "Preview") { messages in
+    for message in messages { print(message.bytes) }
+}
+let output = try client.makeOutputPort(name: "Playback")
+try output.send(.noteOn(60, velocity: 96), to: synth)
+try output.send(.noteOff(60), to: synth)
+```
+
+For the other direction, call `makeInputPort(name:receive:)`, connect the
+input to a source with `connect(to:)`, then call `publish(_:)` on the source.
+Keep the client and ports alive while using them. Closing a client closes
+its ports and endpoints. Discovery through `MIDIClient.sources` and
+`MIDIClient.destinations` does not keep endpoints alive.
 
 ## MediaCore
 
