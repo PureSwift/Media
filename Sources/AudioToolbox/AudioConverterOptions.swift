@@ -84,3 +84,40 @@ public func AudioConverterFillComplexBufferWithPacketDependencies(
     AudioConverterFillComplexBuffer(inAudioConverter, inInputDataProc, inInputDataProcUserData, ioOutputDataPacketSize, outOutputData,
                                     outPacketDescriptions)
 }
+
+/// The single-buffer interface expresses both the callback request and
+/// the output capacity in bytes. Only interleaved PCM fits this adapter.
+@discardableResult
+public func AudioConverterFillBuffer(
+    _ inAudioConverter: AudioConverterRef,
+    _ inInputDataProc: AudioConverterInputDataProc,
+    _ inInputDataProcUserData: UnsafeMutableRawPointer?,
+    _ ioOutputDataSize: UnsafeMutablePointer<UInt32>,
+    _ outOutputData: UnsafeMutableRawPointer
+) -> OSStatus {
+    let converter = AudioConverter.from(inAudioConverter)
+    let capacity = ioOutputDataSize.pointee
+    ioOutputDataSize.pointee = 0
+    guard converter.inputPCM?.isInterleaved == true, converter.outputPCM?.isInterleaved == true,
+          !converter.isUnbuffered else { return kAudioConverterErr_OperationNotSupported }
+    let stride = converter.input.mBytesPerFrame
+    var frames = capacity / converter.output.mBytesPerFrame
+    var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+        mNumberChannels: converter.output.mChannelsPerFrame, mDataByteSize: capacity, mData: outOutputData))
+    let status = AudioConverterFillComplexBuffer(inAudioConverter, { reference, count, buffers, _, context in
+        let requested = min(count.pointee, UInt32.max / stride) * stride
+        var bytes = requested
+        // The callback must replace this placeholder for any nonempty input.
+        var data = UnsafeMutableRawPointer(buffers)
+        let result = inInputDataProc(reference, &bytes, &data, context)
+        guard result == noErr else { return result }
+        guard bytes <= requested, bytes % stride == 0, bytes == 0 || data != UnsafeMutableRawPointer(buffers)
+        else { return kAudio_ParamError }
+        buffers.pointee.mBuffers.mDataByteSize = bytes
+        buffers.pointee.mBuffers.mData = bytes == 0 ? nil : data
+        count.pointee = bytes / stride
+        return noErr
+    }, inInputDataProcUserData, &frames, &list, nil)
+    ioOutputDataSize.pointee = list.mBuffers.mDataByteSize
+    return status
+}

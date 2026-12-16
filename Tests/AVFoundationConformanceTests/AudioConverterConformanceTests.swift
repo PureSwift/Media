@@ -39,6 +39,30 @@ import Testing
         return try #require(converter)
     }
 
+    #if os(Linux)
+    @Test func singleBufferUsesByteCounts() throws {
+        let converter = try make(Self.pcm(44100, 1), Self.pcm(44100, 1, float: true, bits: 32))
+        defer { AudioConverterDispose(converter) }
+        var input: Int16 = 16384
+        var output: Float = 0
+        var size: UInt32 = 4
+        let provide: AudioConverterInputDataProc = { _, bytes, data, context in
+            guard bytes.pointee == 2, let context else { return kAudio_ParamError }
+            data.pointee = context
+            return noErr
+        }
+        #expect(AudioConverterFillBuffer(converter, provide, &input, &size, &output) == noErr)
+        #expect(size == 4 && abs(output - 0.5) < 0.001)
+        let partial: AudioConverterInputDataProc = { _, bytes, data, context in
+            bytes.pointee = 1
+            data.pointee = context!
+            return noErr
+        }
+        #expect(AudioConverterFillBuffer(converter, partial, &input, &size, &output) == kAudio_ParamError)
+        #expect(size == 0)
+    }
+    #endif
+
     // MARK: Input
 
     /// What a converter's input gives: a 1 kHz sine of 16-bit samples, up
