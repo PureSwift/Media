@@ -1,3 +1,5 @@
+media_add_library(MIDI)
+
 media_add_library(MediaCore)
 
 media_add_library(PixelBuffers)
