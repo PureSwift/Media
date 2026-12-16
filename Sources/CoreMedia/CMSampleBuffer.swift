@@ -22,163 +22,295 @@ public struct CMSampleTimingInfo: Sendable {
     public static let invalid = CMSampleTimingInfo()
 }
 
-public typealias CMItemCount = Int
+extension CMSampleTimingInfo: Equatable {}
 
-public typealias CMItemIndex = Int
+public typealias CMItemCount = CFIndex
+
+public typealias CMItemIndex = CFIndex
 
 /// What makes a buffer's data ready. Apple's is a C function; here, where
 /// a buffer is a Swift class, it's a Swift one, which the same functions
 /// and non-capturing closures convert to.
 public typealias CMSampleBufferMakeDataReadyCallback = (CMSampleBuffer, UnsafeMutableRawPointer?) -> OSStatus
 
+/// What makes a buffer's data ready, as a closure.
+public typealias CMSampleBufferMakeDataReadyHandler = (CMSampleBuffer) -> OSStatus
+
+/// What's told that a buffer is being invalidated.
+public typealias CMSampleBufferInvalidateHandler = (CMSampleBuffer) -> Void
+
+public typealias CMSampleBufferInvalidateCallback = (CMSampleBuffer, UInt64) -> Void
+
 /// Samples of a track: their bytes in a block buffer, or a picture in an
-/// image buffer; what they are; when each shows and decodes; and how big
-/// each is.
+/// image buffer, or buffers with tags; what they are; when each shows and
+/// decodes; and how big each is.
 ///
 /// Timings and sizes are given one for each sample, or one for all of
 /// them, or not at all. Its presentation time is the earliest of its
 /// samples', and its duration theirs together.
 public final class CMSampleBuffer: @unchecked Sendable {
 
+    /// What it's of, which it loses once it's invalidated.
+    struct Contents {
+
+        var data: CMBlockBuffer?
+
+        var image: CVImageBuffer?
+
+        var taggedBuffers: [CMTaggedBuffer]?
+
+        var format: CMFormatDescription?
+
+        var count = 0
+
+        var timings: [CMSampleTimingInfo] = []
+
+        var sizes: [Int] = []
+
+        /// Where coded audio's packets are, if not one after another by
+        /// their sizes, or if they have their own numbers of frames.
+        var packets: [AudioStreamPacketDescription]?
+
+        /// Each sample's attachments, once they're asked for: dictionaries
+        /// that whoever has them can change.
+        var sampleAttachments: [NSMutableDictionary]?
+
+        /// When its samples are output, if it was said.
+        var outputTime: CMTime?
+    }
+
+    /// Whether its data is there, and what's to make it so.
+    private struct Readiness {
+
+        var isReady: Bool
+
+        var failure: OSStatus?
+
+        var make: CMSampleBufferMakeDataReadyHandler?
+
+        /// The buffer whose data it waits for.
+        var tracked: CMSampleBuffer?
+
+        /// Those waiting for this one's.
+        var trackers: [Weak] = []
+    }
+
+    private struct Weak {
+        weak var buffer: CMSampleBuffer?
+    }
+
     private let lock = NSLock()
 
-    private var data: CMBlockBuffer?
+    let attachmentTable = AttachmentTable()
 
-    let image: CVImageBuffer?
+    private var stored: Contents
 
-    let format: CMFormatDescription?
-
-    let count: Int
-
-    let timings: [CMSampleTimingInfo]
-
-    let sizes: [Int]
-
-    private var ready: Bool
-
-    private var failure: OSStatus?
+    private var readiness: Readiness
 
     private var valid = true
 
-    private let makeReady: (callback: CMSampleBufferMakeDataReadyCallback, refcon: UInt)?
+    private var invalidateHandler: CMSampleBufferInvalidateHandler?
 
-    /// Each sample's attachments, once they're asked for.
-    private var perSample: [[String: Any]]?
+    /// Packet descriptions that there's a pointer to, as long as it lives.
+    private var keptPackets: UnsafeMutableBufferPointer<AudioStreamPacketDescription>?
 
-    init(
-        data: CMBlockBuffer?,
-        image: CVImageBuffer?,
-        format: CMFormatDescription?,
-        count: Int,
-        timings: [CMSampleTimingInfo],
-        sizes: [Int],
-        ready: Bool,
-        makeReady: (CMSampleBufferMakeDataReadyCallback, UnsafeMutableRawPointer?)?,
-        attachments: [[String: Any]]? = nil
-    ) {
-        self.data = data
-        self.image = image
-        self.format = format
-        self.count = count
-        self.timings = timings
-        self.sizes = sizes
-        self.ready = ready
-        self.makeReady = makeReady.map { ($0.0, UInt(bitPattern: $0.1)) }
-        self.perSample = attachments
+    init(_ contents: Contents, isReady: Bool = true, makeReady: CMSampleBufferMakeDataReadyHandler? = nil) {
+        stored = contents
+        stored.sampleAttachments = contents.sampleAttachments?.map { $0.mutableCopy() as! NSMutableDictionary }
+        readiness = Readiness(isReady: isReady, make: makeReady)
+    }
+
+    deinit {
+        keptPackets?.deallocate()
+    }
+
+    var contents: Contents { lock.withLock { stored } }
+
+    var data: CMBlockBuffer? { contents.data }
+
+    var image: CVImageBuffer? { contents.image }
+
+    var format: CMFormatDescription? { contents.format }
+
+    var count: Int { contents.count }
+
+    var timings: [CMSampleTimingInfo] { contents.timings }
+
+    var sizes: [Int] { contents.sizes }
+
+    /// Changes what it's of, where nothing else has it yet.
+    func update(_ change: (inout Contents) -> Void) {
+        lock.withLock { change(&stored) }
+    }
+
+    /// Another buffer of these, which becomes ready when this one does, and
+    /// takes the attachments that propagate, or all.
+    func copy(_ contents: Contents, allAttachments: Bool = false) -> CMSampleBuffer {
+        let (isReady, failure) = lock.withLock { (readiness.isReady, readiness.failure) }
+        let copy = CMSampleBuffer(contents, isReady: isReady || !isValid)
+        copy.takeAttachments(of: self, all: allAttachments)
+        if let failure { copy.lock.withLock { copy.readiness.failure = failure } } else if !isReady, isValid { _ = copy.track(self) }
+        return copy
     }
 
     /// Whether it hasn't been invalidated.
     public var isValid: Bool { lock.withLock { valid } }
 
     /// The samples' bytes, if they're bytes.
-    public var dataBuffer: CMBlockBuffer? { lock.withLock { data } }
+    public var dataBuffer: CMBlockBuffer? { data }
+
+    /// The buffers of a group, with the tags that say which each is.
+    public var taggedBuffers: [CMTaggedBuffer]? { contents.taggedBuffers }
 
     // MARK: Timing
 
-    /// Sample `index`'s timing, from its own or from the one for all.
+    /// Sample `index`'s timing, from its own or from the one for all, which
+    /// says no decode time of several.
     func timing(at index: Int) -> CMSampleTimingInfo? {
-        if timings.count == count, timings.indices.contains(index) { return timings[index] }
-        guard timings.count == 1, index >= 0, index < max(count, 1) else { return nil }
-        let first = timings[0]
-        guard index > 0 else { return first }
-        let offset = first.duration * Int64(index)
-        return CMSampleTimingInfo(
-            duration: first.duration,
-            presentationTimeStamp: first.presentationTimeStamp + offset,
-            decodeTimeStamp: first.decodeTimeStamp.isValid ? first.decodeTimeStamp + offset : .invalid
-        )
+        contents.timing(at: index)
     }
 
     /// The earliest sample's presentation time.
-    var presentationTime: CMTime {
-        guard isValid, !timings.isEmpty else { return .invalid }
-        if timings.count == 1 { return timings[0].presentationTimeStamp }
-        return timings.map(\.presentationTimeStamp).filter(\.isValid).min() ?? .invalid
-    }
+    var presentationTime: CMTime { contents.presentationTime }
 
     /// The first sample's decode time.
-    var decodeTime: CMTime {
-        guard isValid, let first = timings.first else { return .invalid }
-        return first.decodeTimeStamp
-    }
+    var decodeTime: CMTime { timings.first?.decodeTimeStamp ?? .invalid }
 
     /// The samples' durations together.
-    public var duration: CMTime {
-        guard isValid, !timings.isEmpty else { return .invalid }
-        if timings.count == 1 { return timings[0].duration * Int64(max(count, 1)) }
-        return timings.dropFirst().reduce(timings[0].duration) { $0 + $1.duration }
-    }
+    public var duration: CMTime { isValid ? contents.duration : .invalid }
 
     // MARK: Sizes
 
     func size(at index: Int) -> Int {
-        guard isValid, index >= 0, index < count else { return 0 }
-        if sizes.count == 1 { return sizes[0] }
-        return sizes.indices.contains(index) ? sizes[index] : 0
+        contents.size(at: index)
     }
 
     var totalSize: Int {
-        guard isValid else { return 0 }
-        if let image { return CVPixelBufferGetDataSize(image) }
-        if sizes.count == 1 { return sizes[0] * count }
-        return sizes.reduce(0, +)
+        let contents = contents
+        if let image = contents.image { return CVPixelBufferGetDataSize(image) }
+        if contents.sizes.count == 1 { return contents.sizes[0] * contents.count }
+        if contents.sizes.isEmpty, let packets = contents.packets { return packets.reduce(0) { $0 + Int($1.mDataByteSize) } }
+        return contents.sizes.reduce(0, +)
     }
 
     // MARK: Readiness
 
-    var isReady: Bool { lock.withLock { ready } }
+    var isReady: Bool { lock.withLock { valid && readiness.isReady } }
 
-    var failedStatus: OSStatus? { lock.withLock { failure } }
+    var failedStatus: OSStatus? { lock.withLock { readiness.failure } }
 
-    func setReady() {
-        lock.withLock { ready = true }
+    /// What's wrong with changing its readiness, if it's done already.
+    private var settledStatus: OSStatus? {
+        lock.withLock {
+            if !valid { return kCMSampleBufferError_Invalidated }
+            return readiness.failure ?? (readiness.isReady ? kCMSampleBufferError_AlreadyHasDataBuffer : nil)
+        }
     }
 
-    func setFailed(_ status: OSStatus) {
-        lock.withLock { failure = status }
+    /// Makes it ready, and those waiting for it. Apple's say so only once
+    /// they're asked whether they are.
+    private func becomeReady(tells: Bool) {
+        let trackers: [Weak]? = lock.withLock {
+            guard !readiness.isReady, readiness.failure == nil, valid else { return nil }
+            readiness.isReady = true
+            readiness.make = nil
+            readiness.tracked = nil
+            defer { readiness.trackers = [] }
+            return readiness.trackers
+        }
+        guard let trackers else { return }
+        if tells { NotificationCenter.default.post(name: Self.dataBecameReady, object: self) }
+        for tracker in trackers { tracker.buffer?.becomeReady(tells: true) }
     }
 
-    func prepareData() -> OSStatus {
-        if isReady { return noErr }
-        if let failure = failedStatus { return failure }
-        guard let makeReady else { return kCMSampleBufferError_BufferNotReady }
-        let status = makeReady.callback(self, UnsafeMutableRawPointer(bitPattern: makeReady.refcon))
-        if status == noErr { setReady() } else { setFailed(status) }
-        return status
+    func setReady() -> OSStatus {
+        if let settledStatus, !isReady { return settledStatus }
+        becomeReady(tells: true)
+        return noErr
+    }
+
+    func setFailed(_ status: OSStatus, tells: Bool = true) -> OSStatus {
+        if let settledStatus {
+            return settledStatus == failedStatus ? kCMSampleBufferError_DataFailed : settledStatus
+        }
+        let trackers = lock.withLock {
+            readiness.failure = status == noErr ? kCMSampleBufferError_DataFailed : status
+            readiness.make = nil
+            readiness.tracked = nil
+            defer { readiness.trackers = [] }
+            return readiness.trackers
+        }
+        if tells {
+            NotificationCenter.default.post(
+                name: Self.dataFailed, object: self, userInfo: [kCMSampleBufferNotificationParameter_OSStatus as String: NSNumber(value: status)])
+        }
+        for tracker in trackers { _ = tracker.buffer?.setFailed(status) }
+        return noErr
+    }
+
+    /// Has the data made ready, by this buffer's handler or by that of the
+    /// one it waits for. A handler that fails can be tried again.
+    func prepareData(_ waiting: Set<ObjectIdentifier> = []) -> OSStatus {
+        let (isValid, current) = lock.withLock { (valid, readiness) }
+        guard isValid else { return kCMSampleBufferError_Invalidated }
+        if let failure = current.failure { return failure }
+        if current.isReady { return noErr }
+        if let make = current.make {
+            let status = make(self)
+            if status == noErr { becomeReady(tells: false) }
+            return status
+        }
+        // Buffers can wait for each other, though neither's is made then.
+        guard let tracked = current.tracked, !waiting.contains(ObjectIdentifier(tracked)) else { return kCMSampleBufferError_BufferNotReady }
+        return tracked.prepareData(waiting.union([ObjectIdentifier(self)]))
+    }
+
+    /// Makes it ready when another's data is, or fail when that fails.
+    func track(_ other: CMSampleBuffer) -> OSStatus {
+        if let settledStatus { return settledStatus }
+        guard other !== self else { return kCMSampleBufferError_AlreadyHasDataBuffer }
+        let (isReady, failure) = other.lock.withLock {
+            if !other.readiness.isReady, other.readiness.failure == nil { other.readiness.trackers.append(Weak(buffer: self)) }
+            return (other.readiness.isReady, other.readiness.failure)
+        }
+        if let failure { return setFailed(failure, tells: false) }
+        if isReady { becomeReady(tells: true) } else { lock.withLock { readiness.tracked = other } }
+        return noErr
     }
 
     func attach(data buffer: CMBlockBuffer) -> OSStatus {
         lock.withLock {
-            guard data == nil, image == nil else { return kCMSampleBufferError_AlreadyHasDataBuffer }
-            data = buffer
+            guard valid else { return kCMSampleBufferError_Invalidated }
+            guard stored.data == nil, stored.image == nil else { return kCMSampleBufferError_AlreadyHasDataBuffer }
+            stored.data = buffer
             return noErr
         }
     }
 
-    func markInvalid() -> OSStatus {
+    // MARK: Invalidation
+
+    func setInvalidateHandler(_ handler: @escaping CMSampleBufferInvalidateHandler) -> OSStatus {
         lock.withLock {
             guard valid else { return kCMSampleBufferError_Invalidated }
+            guard invalidateHandler == nil else { return kCMSampleBufferError_RequiredParameterMissing }
+            invalidateHandler = handler
+            return noErr
+        }
+    }
+
+    /// Tells its handler, which it's still valid for, and lets go of what
+    /// it's of.
+    func markInvalid() -> OSStatus {
+        let handler = lock.withLock {
+            defer { invalidateHandler = nil }
+            return invalidateHandler
+        }
+        if isValid { handler?(self) }
+        return lock.withLock {
+            guard valid else { return kCMSampleBufferError_Invalidated }
             valid = false
+            stored = Contents()
+            readiness = Readiness(isReady: false)
             return noErr
         }
     }
@@ -187,22 +319,255 @@ public final class CMSampleBuffer: @unchecked Sendable {
 
     /// Each sample's attachments, made empty if they weren't yet when
     /// `create` is true.
-    func sampleAttachments(create: Bool) -> [[String: Any]]? {
+    func sampleAttachments(create: Bool) -> [NSMutableDictionary]? {
         lock.withLock {
-            if perSample == nil, create { perSample = Array(repeating: [:], count: max(count, 1)) }
-            return perSample
+            guard valid else { return nil }
+            if stored.sampleAttachments == nil, create { stored.sampleAttachments = (0..<stored.count).map { _ in NSMutableDictionary() } }
+            return stored.sampleAttachments
         }
     }
 
+    func sampleAttachments(at index: Int, create: Bool = false) -> NSMutableDictionary? {
+        sampleAttachments(create: create).flatMap { $0.indices.contains(index) ? $0[index] : nil }
+    }
+
     func sampleAttachment(_ key: String, at index: Int) -> Any? {
-        lock.withLock { perSample.flatMap { $0.indices.contains(index) ? $0[index][key] : nil } }
+        sampleAttachments(at: index)?.object(forKey: key as NSString)
     }
 
     func setSampleAttachment(_ key: String, _ value: Any?, at index: Int) {
+        let attachments = sampleAttachments(at: index, create: true)
+        if let value { attachments?.setObject(value, forKey: key as NSString) } else { attachments?.removeObject(forKey: key as NSString) }
+    }
+
+    // MARK: Packets
+
+    /// Packet descriptions where they stay as long as the buffer does.
+    func kept(_ packets: [AudioStreamPacketDescription]) -> UnsafeBufferPointer<AudioStreamPacketDescription> {
         lock.withLock {
-            if perSample == nil { perSample = Array(repeating: [:], count: max(count, 1)) }
-            guard perSample!.indices.contains(index) else { return }
-            perSample![index][key] = value
+            if let keptPackets { return UnsafeBufferPointer(keptPackets) }
+            let copy = UnsafeMutableBufferPointer<AudioStreamPacketDescription>.allocate(capacity: packets.count)
+            _ = copy.initialize(from: packets)
+            keptPackets = copy
+            return UnsafeBufferPointer(copy)
+        }
+    }
+}
+
+// MARK: - Contents
+
+extension CMSampleBuffer.Contents {
+
+    func timing(at index: Int) -> CMSampleTimingInfo? {
+        if timings.count == count, timings.indices.contains(index) { return timings[index] }
+        guard timings.count == 1, index >= 0, index < count else { return nil }
+        let first = timings[0]
+        return CMSampleTimingInfo(
+            duration: first.duration, presentationTimeStamp: first.presentationTimeStamp + first.duration * Int64(index),
+            decodeTimeStamp: .invalid)
+    }
+
+    var presentationTime: CMTime {
+        if timings.count == 1 { return timings[0].presentationTimeStamp }
+        return timings.map(\.presentationTimeStamp).filter(\.isValid).min() ?? .invalid
+    }
+
+    var duration: CMTime {
+        guard let first = timings.first else { return .zero }
+        if timings.count == 1 { return first.duration * Int64(max(count, 1)) }
+        return timings.dropFirst().reduce(first.duration) { $0 + $1.duration }
+    }
+
+    func size(at index: Int) -> Int {
+        guard index >= 0, index < count else { return 0 }
+        if sizes.count == 1 { return sizes[0] }
+        if sizes.isEmpty, let packets { return Int(packets[index].mDataByteSize) }
+        return sizes.indices.contains(index) ? sizes[index] : 0
+    }
+}
+
+// MARK: - Output
+
+/// What a buffer's attachments do to its samples' times: cut from their
+/// start and end, and play them faster, slower or backwards.
+private struct OutputEdit {
+
+    var trimAtStart: CMTime?
+
+    var trimAtEnd: CMTime?
+
+    var speed = 1.0
+
+    var isReversed = false
+
+    init(_ buffer: CMSampleBuffer) {
+        func object(_ key: CFString) -> CFTypeRef? { buffer.attachmentTable[key as String]?.value }
+        func time(_ key: CFString) -> CMTime? {
+            (object(key) as? NSDictionary).map { CMTimeMakeFromDictionary($0) }.flatMap { $0.isValid && $0 != .zero ? $0 : nil }
+        }
+        trimAtStart = time(kCMSampleBufferAttachmentKey_TrimDurationAtStart)
+        trimAtEnd = time(kCMSampleBufferAttachmentKey_TrimDurationAtEnd)
+        speed = (object(kCMSampleBufferAttachmentKey_SpeedMultiplier) as? NSNumber)?.doubleValue ?? 1
+        isReversed = (object(kCMSampleBufferAttachmentKey_Reverse) as? NSNumber)?.boolValue ?? false
+    }
+
+    var isTrimmed: Bool { trimAtStart != nil || trimAtEnd != nil }
+
+    var isNone: Bool { !isTrimmed && speed == 1 && !isReversed }
+
+    /// A time as long as it lasts at the speed.
+    func scaled(_ time: CMTime) -> CMTime { speed == 1 ? time : CMTimeMultiplyByFloat64(time, multiplier: 1 / speed) }
+
+    func duration(_ duration: CMTime) -> CMTime {
+        var duration = duration
+        if let trimAtStart { duration = duration - trimAtStart }
+        if let trimAtEnd { duration = duration - trimAtEnd }
+        return scaled(duration)
+    }
+}
+
+extension CMSampleBuffer {
+
+    var outputDurationTime: CMTime { isValid ? OutputEdit(self).duration(duration) : .invalid }
+
+    /// When output starts: what was said, or where the samples start once
+    /// they're trimmed, or end if they're reversed.
+    var outputPresentationTime: CMTime {
+        let contents = contents
+        if let time = contents.outputTime { return time }
+        let edit = OutputEdit(self)
+        let start = contents.presentationTime
+        guard edit.isReversed else { return edit.trimAtStart.map { start + $0 } ?? start }
+        let end = start + contents.duration
+        return edit.trimAtEnd.map { end - $0 } ?? end
+    }
+
+    var outputDecodeTime: CMTime {
+        let contents = contents
+        guard let time = contents.timings.first?.decodeTimeStamp, time.isValid else { return .invalid }
+        return OutputEdit(self).scaled(time - contents.presentationTime) + outputPresentationTime
+    }
+
+    func setOutputTime(_ time: CMTime) -> OSStatus {
+        lock.withLock {
+            guard valid else { return kCMSampleBufferError_Invalidated }
+            stored.outputTime = time.isValid ? time : nil
+            return noErr
+        }
+    }
+
+    /// The samples' timings as they're output.
+    var outputTimings: [CMSampleTimingInfo] {
+        let contents = contents
+        let edit = OutputEdit(self)
+        guard !contents.timings.isEmpty, !edit.isNone || contents.outputTime != nil else {
+            // One for several samples says no decode time.
+            return contents.timings.count == contents.count || contents.count == 0
+                ? contents.timings : contents.timings.map { CMSampleTimingInfo(duration: $0.duration, presentationTimeStamp: $0.presentationTimeStamp, decodeTimeStamp: .invalid) }
+        }
+        // Trimmed, each has its own.
+        let isExpanded = edit.isTrimmed && contents.count > 1 && contents.timings.count == 1
+        var timings = isExpanded ? (0..<contents.count).compactMap(contents.timing) : contents.timings
+        if timings.count != contents.count || isExpanded { for index in timings.indices { timings[index].decodeTimeStamp = .invalid } }
+        // Time is cut from the first samples on, and from the last back.
+        if var rest = edit.trimAtStart {
+            for index in timings.indices where rest > .zero {
+                let duration = timings[index].duration
+                timings[index].presentationTimeStamp = timings[index].presentationTimeStamp + rest
+                if timings[index].decodeTimeStamp.isValid { timings[index].decodeTimeStamp = timings[index].decodeTimeStamp + rest }
+                timings[index].duration = duration > rest ? duration - rest : .zero
+                rest = rest > duration ? rest - duration : .zero
+            }
+        }
+        if var rest = edit.trimAtEnd {
+            for index in timings.indices.reversed() where rest > .zero {
+                let duration = timings[index].duration
+                timings[index].duration = duration > rest ? duration - rest : .zero
+                rest = rest > duration ? rest - duration : .zero
+            }
+        }
+        // Where the first sample's output starts in its media, and then.
+        let first = contents.timings[0].presentationTimeStamp
+        let start = edit.trimAtStart.map { first + $0 } ?? first
+        var output = contents.outputTime ?? start
+        if edit.isReversed, contents.outputTime != nil {
+            output = output - edit.scaled(timings.dropFirst().reduce(timings[0].duration) { $0 + $1.duration })
+        }
+        return timings.map { timing in
+            let time = edit.isReversed ? timing.presentationTimeStamp + timing.duration : timing.presentationTimeStamp
+            return CMSampleTimingInfo(
+                duration: edit.scaled(timing.duration), presentationTimeStamp: edit.scaled(time - start) + output,
+                decodeTimeStamp: timing.decodeTimeStamp.isValid ? edit.scaled(timing.decodeTimeStamp - start) + output : .invalid)
+        }
+    }
+
+    /// Some of its samples, with the trims that are theirs and the output
+    /// times they had.
+    func samples(_ range: Range<Int>) throws -> CMSampleBuffer {
+        let contents = contents
+        guard isValid else { return copy(Contents()) }
+        guard range.lowerBound >= 0, range.upperBound <= contents.count else { throw Error.sampleIndexOutOfRange }
+        var part = Contents(format: contents.format, count: range.count)
+        part.sampleAttachments = contents.sampleAttachments.map { Array($0[range]) }
+        guard !range.isEmpty else { return copy(part) }
+        guard !contents.sizes.isEmpty || contents.packets != nil else { throw Error.bufferHasNoSampleSizes }
+        if contents.sizes.isEmpty {
+            // Packets that are anywhere stay where they are.
+            part.data = contents.data
+        } else if let whole = contents.data {
+            let offset = (0..<range.lowerBound).reduce(0) { $0 + contents.size(at: $1) }
+            let length = range.reduce(0) { $0 + contents.size(at: $1) }
+            if length > 0 { part.data = try CMBlockBuffer(bufferReference: CMBlockBuffer.Slice(owner: whole, range: offset..<offset + length)) }
+        }
+        part.sizes = contents.sizes.count == contents.count ? Array(contents.sizes[range]) : contents.sizes
+        if let packets = contents.packets {
+            let start = contents.sizes.isEmpty ? 0 : packets[range.lowerBound].mStartOffset
+            part.packets = packets[range].map {
+                AudioStreamPacketDescription(
+                    mStartOffset: $0.mStartOffset - start, mVariableFramesInPacket: $0.mVariableFramesInPacket, mDataByteSize: $0.mDataByteSize)
+            }
+        }
+        if contents.timings.count == contents.count {
+            part.timings = Array(contents.timings[range])
+        } else if let timing = contents.timing(at: range.lowerBound) {
+            part.timings = [timing]
+        }
+        let edit = OutputEdit(self)
+        let outputs = outputTimings
+        let buffer = copy(part)
+        guard !part.timings.isEmpty, !edit.isNone || contents.outputTime != nil else { return buffer }
+        if outputs.count == contents.count {
+            let times = outputs[range].map(\.presentationTimeStamp).filter(\.isValid)
+            buffer.stored.outputTime = edit.isReversed ? times.max() : times.min()
+        } else if let output = outputs.first {
+            // One for all of them, each after the one before.
+            let index = edit.isReversed ? range.upperBound - 1 : range.lowerBound
+            buffer.stored.outputTime = output.presentationTimeStamp + output.duration * Int64(index)
+        }
+        let (start, end) = (part.presentationTime, part.presentationTime + part.duration)
+        func trim(_ key: CFString, _ time: CMTime) {
+            let time = min(time, part.duration)
+            buffer.setRawAttachment(
+                key as String, time > .zero ? time.rawAttachmentValueRepresentation : nil, mode: .shouldPropagate)
+        }
+        if let time = edit.trimAtStart { trim(kCMSampleBufferAttachmentKey_TrimDurationAtStart, contents.presentationTime + time - start) }
+        if let time = edit.trimAtEnd {
+            trim(kCMSampleBufferAttachmentKey_TrimDurationAtEnd, end - (contents.presentationTime + contents.duration - time))
+        }
+        return buffer
+    }
+
+    /// Each of its samples in a buffer of its own, without attachments.
+    func singles() throws -> [CMSampleBuffer] {
+        let contents = contents
+        guard isValid else { throw Error.invalidated }
+        guard contents.count > 1 else { return contents.count == 1 ? [self] : [] }
+        guard !contents.sizes.isEmpty || contents.packets != nil else { throw Error.cannotSubdivide }
+        guard contents.data != nil else { throw CMBlockBuffer.Error.badPointerParameter }
+        return try (0..<contents.count).map {
+            let buffer = try samples($0..<$0 + 1)
+            buffer.attachmentTable.removeAll()
+            return buffer
         }
     }
 }
@@ -216,6 +581,10 @@ private func check(count: Int, timingCount: Int, timings: UnsafePointer<CMSample
     guard [0, 1, count].contains(timingCount), [0, 1, count].contains(sizeCount) else { return kCMSampleBufferError_InvalidEntryCount }
     guard timingCount == 0 || timings != nil, sizeCount == 0 || sizes != nil else { return kCMSampleBufferError_RequiredParameterMissing }
     return noErr
+}
+
+private func handler(_ callback: CMSampleBufferMakeDataReadyCallback?, _ refcon: UnsafeMutableRawPointer?) -> CMSampleBufferMakeDataReadyHandler? {
+    callback.map { callback in { callback($0, refcon) } }
 }
 
 /// Samples of bytes, or none: a marker carrying only timing.
@@ -233,21 +602,29 @@ public func CMSampleBufferCreate(
     sampleSizeArray: UnsafePointer<Int>?,
     sampleBufferOut: UnsafeMutablePointer<CMSampleBuffer?>
 ) -> OSStatus {
+    CMSampleBufferCreateWithMakeDataReadyHandler(
+        allocator, dataBuffer, dataReady, formatDescription, numSamples, numSampleTimingEntries, sampleTimingArray, numSampleSizeEntries,
+        sampleSizeArray, sampleBufferOut, handler(makeDataReadyCallback, makeDataReadyRefcon))
+}
+
+/// Samples of bytes that a closure makes ready.
+public func CMSampleBufferCreateWithMakeDataReadyHandler(
+    _ allocator: CFAllocator?, _ dataBuffer: CMBlockBuffer?, _ dataReady: Bool, _ formatDescription: CMFormatDescription?,
+    _ numSamples: CMItemCount, _ numSampleTimingEntries: CMItemCount, _ sampleTimingArray: UnsafePointer<CMSampleTimingInfo>?,
+    _ numSampleSizeEntries: CMItemCount, _ sampleSizeArray: UnsafePointer<Int>?, _ sampleBufferOut: UnsafeMutablePointer<CMSampleBuffer?>,
+    _ makeDataReadyHandler: CMSampleBufferMakeDataReadyHandler?
+) -> OSStatus {
     let status = check(
         count: numSamples, timingCount: numSampleTimingEntries, timings: sampleTimingArray,
         sizeCount: numSampleSizeEntries, sizes: sampleSizeArray
     )
     guard status == noErr else { return status }
     sampleBufferOut.pointee = CMSampleBuffer(
-        data: dataBuffer,
-        image: nil,
-        format: formatDescription,
-        count: numSamples,
-        timings: Array(UnsafeBufferPointer(start: sampleTimingArray, count: numSampleTimingEntries)),
-        sizes: Array(UnsafeBufferPointer(start: sampleSizeArray, count: numSampleSizeEntries)),
-        ready: dataReady,
-        makeReady: makeDataReadyCallback.map { ($0, makeDataReadyRefcon) }
-    )
+        CMSampleBuffer.Contents(
+            data: dataBuffer, format: formatDescription, count: numSamples,
+            timings: Array(UnsafeBufferPointer(start: sampleTimingArray, count: numSampleTimingEntries)),
+            sizes: Array(UnsafeBufferPointer(start: sampleSizeArray, count: numSampleSizeEntries))),
+        isReady: dataReady, makeReady: makeDataReadyHandler)
     return noErr
 }
 
@@ -282,19 +659,22 @@ public func CMSampleBufferCreateForImageBuffer(
     sampleTiming: UnsafePointer<CMSampleTimingInfo>,
     sampleBufferOut: UnsafeMutablePointer<CMSampleBuffer?>
 ) -> OSStatus {
+    CMSampleBufferCreateForImageBufferWithMakeDataReadyHandler(
+        allocator, imageBuffer, dataReady, formatDescription, sampleTiming, sampleBufferOut, handler(makeDataReadyCallback, makeDataReadyRefcon))
+}
+
+/// A picture that a closure makes ready.
+public func CMSampleBufferCreateForImageBufferWithMakeDataReadyHandler(
+    _ allocator: CFAllocator?, _ imageBuffer: CVImageBuffer, _ dataReady: Bool, _ formatDescription: CMVideoFormatDescription,
+    _ sampleTiming: UnsafePointer<CMSampleTimingInfo>, _ sampleBufferOut: UnsafeMutablePointer<CMSampleBuffer?>,
+    _ makeDataReadyHandler: CMSampleBufferMakeDataReadyHandler?
+) -> OSStatus {
     guard CMVideoFormatDescriptionMatchesImageBuffer(formatDescription, imageBuffer: imageBuffer) else {
         return kCMSampleBufferError_InvalidMediaFormat
     }
     sampleBufferOut.pointee = CMSampleBuffer(
-        data: nil,
-        image: imageBuffer,
-        format: formatDescription,
-        count: 1,
-        timings: [sampleTiming.pointee],
-        sizes: [],
-        ready: dataReady,
-        makeReady: makeDataReadyCallback.map { ($0, makeDataReadyRefcon) }
-    )
+        CMSampleBuffer.Contents(image: imageBuffer, format: formatDescription, count: 1, timings: [sampleTiming.pointee]),
+        isReady: dataReady, makeReady: makeDataReadyHandler)
     return noErr
 }
 
@@ -321,49 +701,59 @@ public func CMAudioSampleBufferCreateWithPacketDescriptions(
     dataReady: Bool,
     makeDataReadyCallback: CMSampleBufferMakeDataReadyCallback?,
     refcon makeDataReadyRefcon: UnsafeMutableRawPointer?,
-    formatDescription: CMAudioFormatDescription,
+    formatDescription: CMFormatDescription,
     sampleCount numSamples: CMItemCount,
     presentationTimeStamp: CMTime,
     packetDescriptions: UnsafePointer<AudioStreamPacketDescription>?,
     sampleBufferOut: UnsafeMutablePointer<CMSampleBuffer?>
 ) -> OSStatus {
-    guard let description = formatDescription.audioStreamBasicDescription, description.mSampleRate > 0 else {
-        return kCMSampleBufferError_InvalidMediaFormat
+    CMAudioSampleBufferCreateWithPacketDescriptionsAndMakeDataReadyHandler(
+        allocator, dataBuffer, dataReady, formatDescription, numSamples, presentationTimeStamp, packetDescriptions, sampleBufferOut,
+        handler(makeDataReadyCallback, makeDataReadyRefcon))
+}
+
+/// Audio that a closure makes ready.
+public func CMAudioSampleBufferCreateWithPacketDescriptionsAndMakeDataReadyHandler(
+    _ allocator: CFAllocator?, _ dataBuffer: CMBlockBuffer?, _ dataReady: Bool, _ formatDescription: CMFormatDescription,
+    _ numSamples: CMItemCount, _ presentationTimeStamp: CMTime, _ packetDescriptions: UnsafePointer<AudioStreamPacketDescription>?,
+    _ sampleBufferOut: UnsafeMutablePointer<CMSampleBuffer?>, _ makeDataReadyHandler: CMSampleBufferMakeDataReadyHandler?
+) -> OSStatus {
+    guard dataBuffer != nil || !dataReady, let description = formatDescription.audioStreamBasicDescription else {
+        return kCMSampleBufferError_RequiredParameterMissing
     }
     guard numSamples > 0 else { return kCMSampleBufferError_InvalidEntryCount }
-    let rate = Int32(description.mSampleRate.rounded())
-    var timings: [CMSampleTimingInfo]
-    var sizes: [Int]
-    if let packetDescriptions {
-        let packets = UnsafeBufferPointer(start: packetDescriptions, count: numSamples)
-        sizes = packets.map { Int($0.mDataByteSize) }
-        let frames = packets.map { Int64($0.mVariableFramesInPacket != 0 ? $0.mVariableFramesInPacket : description.mFramesPerPacket) }
-        if Set(frames).count == 1 {
-            timings = [CMSampleTimingInfo(duration: CMTime(value: frames[0], timescale: rate), presentationTimeStamp: presentationTimeStamp, decodeTimeStamp: .invalid)]
+    let rate = Int32(max(min(description.mSampleRate, Double(Int32.max)), 0))
+    func duration(_ frames: UInt32) -> CMTime { rate > 0 ? CMTime(value: Int64(frames), timescale: rate) : .invalid }
+    var contents = CMSampleBuffer.Contents(data: dataBuffer, format: formatDescription, count: numSamples)
+    contents.timings = [
+        CMSampleTimingInfo(duration: duration(1), presentationTimeStamp: presentationTimeStamp, decodeTimeStamp: .invalid)
+    ]
+    if description.mFormatID == kAudioFormatLinearPCM {
+        // Channels apart from each other have no size a frame.
+        if description.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0 { contents.sizes = [Int(description.mBytesPerFrame)] }
+    } else {
+        guard let packetDescriptions else { return kCMSampleBufferError_RequiredParameterMissing }
+        let packets = Array(UnsafeBufferPointer(start: packetDescriptions, count: numSamples))
+        contents.packets = packets
+        var end: Int64 = 0
+        let isContiguous = packets.allSatisfy {
+            defer { end = $0.mStartOffset + Int64($0.mDataByteSize) }
+            return $0.mStartOffset == end
+        }
+        if isContiguous { contents.sizes = packets.map { Int($0.mDataByteSize) } }
+        if description.mFramesPerPacket != 0 {
+            contents.timings[0].duration = duration(description.mFramesPerPacket)
         } else {
+            // Only the packets say how long they are.
             var time = presentationTimeStamp
-            timings = frames.map { frames in
-                defer { time = time + CMTime(value: frames, timescale: rate) }
-                return CMSampleTimingInfo(duration: CMTime(value: frames, timescale: rate), presentationTimeStamp: time, decodeTimeStamp: .invalid)
+            contents.timings = packets.map { packet in
+                let duration = duration(packet.mVariableFramesInPacket)
+                defer { time = time + duration }
+                return CMSampleTimingInfo(duration: duration, presentationTimeStamp: time, decodeTimeStamp: .invalid)
             }
         }
-    } else {
-        guard description.mFormatID == kAudioFormatLinearPCM, description.mBytesPerFrame > 0 else {
-            return kCMSampleBufferError_RequiredParameterMissing
-        }
-        sizes = [Int(description.mBytesPerFrame)]
-        timings = [CMSampleTimingInfo(duration: CMTime(value: 1, timescale: rate), presentationTimeStamp: presentationTimeStamp, decodeTimeStamp: .invalid)]
     }
-    sampleBufferOut.pointee = CMSampleBuffer(
-        data: dataBuffer,
-        image: nil,
-        format: formatDescription,
-        count: numSamples,
-        timings: timings,
-        sizes: sizes,
-        ready: dataReady,
-        makeReady: makeDataReadyCallback.map { ($0, makeDataReadyRefcon) }
-    )
+    sampleBufferOut.pointee = CMSampleBuffer(contents, isReady: dataReady, makeReady: makeDataReadyHandler)
     return noErr
 }
 
@@ -371,7 +761,7 @@ public func CMAudioSampleBufferCreateWithPacketDescriptions(
 public func CMAudioSampleBufferCreateReadyWithPacketDescriptions(
     allocator: CFAllocator?,
     dataBuffer: CMBlockBuffer,
-    formatDescription: CMAudioFormatDescription,
+    formatDescription: CMFormatDescription,
     sampleCount numSamples: CMItemCount,
     presentationTimeStamp: CMTime,
     packetDescriptions: UnsafePointer<AudioStreamPacketDescription>?,
@@ -390,11 +780,7 @@ public func CMSampleBufferCreateCopy(
     sampleBuffer sbuf: CMSampleBuffer,
     sampleBufferOut: UnsafeMutablePointer<CMSampleBuffer?>
 ) -> OSStatus {
-    guard sbuf.isValid else { return kCMSampleBufferError_Invalidated }
-    sampleBufferOut.pointee = CMSampleBuffer(
-        data: sbuf.dataBuffer, image: sbuf.image, format: sbuf.format, count: sbuf.count, timings: sbuf.timings,
-        sizes: sbuf.sizes, ready: sbuf.isReady, makeReady: nil, attachments: sbuf.sampleAttachments(create: false)
-    )
+    sampleBufferOut.pointee = sbuf.copy(sbuf.contents)
     return noErr
 }
 
@@ -406,17 +792,14 @@ public func CMSampleBufferCreateCopyWithNewTiming(
     sampleTimingArray: UnsafePointer<CMSampleTimingInfo>?,
     sampleBufferOut: UnsafeMutablePointer<CMSampleBuffer?>
 ) -> OSStatus {
-    guard originalSBuf.isValid else { return kCMSampleBufferError_Invalidated }
     let status = check(
         count: originalSBuf.count, timingCount: numSampleTimingEntries, timings: sampleTimingArray, sizeCount: 0, sizes: nil
     )
     guard status == noErr else { return status }
-    sampleBufferOut.pointee = CMSampleBuffer(
-        data: originalSBuf.dataBuffer, image: originalSBuf.image, format: originalSBuf.format, count: originalSBuf.count,
-        timings: Array(UnsafeBufferPointer(start: sampleTimingArray, count: numSampleTimingEntries)),
-        sizes: originalSBuf.sizes, ready: originalSBuf.isReady, makeReady: nil,
-        attachments: originalSBuf.sampleAttachments(create: false)
-    )
+    var contents = originalSBuf.contents
+    contents.timings = Array(UnsafeBufferPointer(start: sampleTimingArray, count: numSampleTimingEntries))
+    contents.outputTime = nil
+    sampleBufferOut.pointee = originalSBuf.copy(contents)
     return noErr
 }
 
@@ -427,30 +810,22 @@ public func CMSampleBufferCopySampleBufferForRange(
     sampleRange: CFRange,
     sampleBufferOut: UnsafeMutablePointer<CMSampleBuffer?>
 ) -> OSStatus {
-    guard sbuf.isValid else { return kCMSampleBufferError_Invalidated }
-    let range = sampleRange.location..<sampleRange.location + sampleRange.length
-    guard range.lowerBound >= 0, range.upperBound <= sbuf.count, !range.isEmpty else { return kCMSampleBufferError_SampleIndexOutOfRange }
-    guard sbuf.image == nil else { return kCMSampleBufferError_CannotSubdivide }
-    var data: CMBlockBuffer?
-    if let whole = sbuf.dataBuffer {
-        guard !sbuf.sizes.isEmpty else { return kCMSampleBufferError_BufferHasNoSampleSizes }
-        let offset = (0..<range.lowerBound).reduce(0) { $0 + sbuf.size(at: $1) }
-        let length = range.reduce(0) { $0 + sbuf.size(at: $1) }
-        if length > 0 {
-            let status = CMBlockBufferCreateWithBufferReference(
-                allocator: nil, referenceBuffer: whole, offsetToData: offset, dataLength: length, flags: 0, blockBufferOut: &data
-            )
-            guard status == noErr else { return status }
-        }
+    guard sampleRange.location >= 0, sampleRange.length >= 0 else { return kCMSampleBufferError_SampleIndexOutOfRange }
+    return status { sampleBufferOut.pointee = try sbuf.samples(sampleRange.location..<sampleRange.location + sampleRange.length) }
+}
+
+/// Calls a function with each sample in a buffer of its own, and its
+/// index, until one fails.
+public func CMSampleBufferCallForEachSample(
+    _ sbuf: CMSampleBuffer, callback: (CMSampleBuffer, CMItemCount, UnsafeMutableRawPointer?) -> OSStatus, refcon: UnsafeMutableRawPointer?
+) -> OSStatus {
+    CMSampleBufferCallBlockForEachSample(sbuf) { callback($0, $1, refcon) }
+}
+
+public func CMSampleBufferCallBlockForEachSample(_ sbuf: CMSampleBuffer, _ handler: (CMSampleBuffer, CMItemCount) -> OSStatus) -> OSStatus {
+    status {
+        for (index, sample) in try sbuf.singles().enumerated() { try check(handler(sample, index)) }
     }
-    let timings: [CMSampleTimingInfo] = sbuf.timings.count == 1 ? [sbuf.timing(at: range.lowerBound)!] : range.compactMap(sbuf.timing)
-    let sizes = sbuf.sizes.count == 1 ? sbuf.sizes : sbuf.sizes.isEmpty ? [] : Array(sbuf.sizes[range])
-    let attachments = sbuf.sampleAttachments(create: false).map { Array($0[range]) }
-    sampleBufferOut.pointee = CMSampleBuffer(
-        data: data, image: nil, format: sbuf.format, count: range.count, timings: sbuf.timings.isEmpty ? [] : timings,
-        sizes: sizes, ready: sbuf.isReady, makeReady: nil, attachments: attachments
-    )
-    return noErr
 }
 
 // MARK: - Reading
@@ -487,17 +862,25 @@ public func CMSampleBufferGetDuration(_ sbuf: CMSampleBuffer) -> CMTime {
     sbuf.duration
 }
 
-/// When the samples are output: when they present, as nothing trims them.
+/// When the samples are output: what was set, or when they present once
+/// they're trimmed.
 public func CMSampleBufferGetOutputPresentationTimeStamp(_ sbuf: CMSampleBuffer) -> CMTime {
-    sbuf.presentationTime
+    sbuf.outputPresentationTime
+}
+
+/// Says when the samples are output; an invalid time leaves it to when they
+/// present.
+public func CMSampleBufferSetOutputPresentationTimeStamp(_ sbuf: CMSampleBuffer, newValue outputPresentationTimeStamp: CMTime) -> OSStatus {
+    sbuf.setOutputTime(outputPresentationTimeStamp)
 }
 
 public func CMSampleBufferGetOutputDecodeTimeStamp(_ sbuf: CMSampleBuffer) -> CMTime {
-    sbuf.decodeTime
+    sbuf.outputDecodeTime
 }
 
+/// How long the samples last once they're trimmed, at their speed.
 public func CMSampleBufferGetOutputDuration(_ sbuf: CMSampleBuffer) -> CMTime {
-    sbuf.duration
+    sbuf.outputDurationTime
 }
 
 /// Sample `sampleIndex`'s timing.
@@ -517,13 +900,12 @@ public func CMSampleBufferGetSampleTimingInfo(
 /// `entriesNeededOut`, and themselves in `timingArrayOut` if it has room.
 public func CMSampleBufferGetSampleTimingInfoArray(
     _ sbuf: CMSampleBuffer,
-    entryCount: CMItemCount,
+    entryCount numSampleTimingEntries: CMItemCount,
     arrayToFill timingArrayOut: UnsafeMutablePointer<CMSampleTimingInfo>?,
     entriesNeededOut timingArrayEntriesNeededOut: UnsafeMutablePointer<CMItemCount>?
 ) -> OSStatus {
     guard sbuf.isValid else { return kCMSampleBufferError_Invalidated }
-    guard !sbuf.timings.isEmpty else { return kCMSampleBufferError_BufferHasNoSampleTimingInfo }
-    return fill(sbuf.timings, entryCount, timingArrayOut, timingArrayEntriesNeededOut)
+    return fill(sbuf.timings, numSampleTimingEntries, timingArrayOut, timingArrayEntriesNeededOut)
 }
 
 public func CMSampleBufferGetOutputSampleTimingInfoArray(
@@ -532,21 +914,20 @@ public func CMSampleBufferGetOutputSampleTimingInfoArray(
     arrayToFill timingArrayOut: UnsafeMutablePointer<CMSampleTimingInfo>?,
     entriesNeededOut timingArrayEntriesNeededOut: UnsafeMutablePointer<CMItemCount>?
 ) -> OSStatus {
-    CMSampleBufferGetSampleTimingInfoArray(
-        sbuf, entryCount: timingArrayEntries, arrayToFill: timingArrayOut, entriesNeededOut: timingArrayEntriesNeededOut
-    )
+    guard sbuf.isValid else { return kCMSampleBufferError_Invalidated }
+    return fill(sbuf.outputTimings, timingArrayEntries, timingArrayOut, timingArrayEntriesNeededOut)
 }
 
 /// The sizes as given, one for each sample or one for all.
 public func CMSampleBufferGetSampleSizeArray(
     _ sbuf: CMSampleBuffer,
-    entryCount: CMItemCount,
+    entryCount sizeArrayEntries: CMItemCount,
     arrayToFill sizeArrayOut: UnsafeMutablePointer<Int>?,
     entriesNeededOut sizeArrayEntriesNeededOut: UnsafeMutablePointer<CMItemCount>?
 ) -> OSStatus {
     guard sbuf.isValid else { return kCMSampleBufferError_Invalidated }
     guard !sbuf.sizes.isEmpty else { return kCMSampleBufferError_BufferHasNoSampleSizes }
-    return fill(sbuf.sizes, entryCount, sizeArrayOut, sizeArrayEntriesNeededOut)
+    return fill(sbuf.sizes, sizeArrayEntries, sizeArrayOut, sizeArrayEntriesNeededOut)
 }
 
 private func fill<Element>(_ elements: [Element], _ capacity: Int, _ out: UnsafeMutablePointer<Element>?, _ needed: UnsafeMutablePointer<CMItemCount>?) -> OSStatus {
@@ -572,9 +953,28 @@ public func CMSampleBufferIsValid(_ sbuf: CMSampleBuffer) -> Bool {
     sbuf.isValid
 }
 
-/// Marks the buffer invalid: it has no samples, and no times.
+/// Marks the buffer invalid: it lets go of its data, and has no samples and
+/// no times.
 public func CMSampleBufferInvalidate(_ sbuf: CMSampleBuffer) -> OSStatus {
     sbuf.markInvalid()
+}
+
+/// Sets what's called when the buffer is invalidated, which can be set
+/// once.
+public func CMSampleBufferSetInvalidateCallback(
+    _ sbuf: CMSampleBuffer, callback invalidateCallback: @escaping CMSampleBufferInvalidateCallback, refcon invalidateRefCon: UInt64
+) -> OSStatus {
+    sbuf.setInvalidateHandler { invalidateCallback($0, invalidateRefCon) }
+}
+
+public func CMSampleBufferSetInvalidateHandler(
+    _ sbuf: CMSampleBuffer, invalidateHandler: @escaping CMSampleBufferInvalidateHandler
+) -> OSStatus {
+    sbuf.setInvalidateHandler(invalidateHandler)
+}
+
+public func CMSampleBufferGetTypeID() -> CFTypeID {
+    CFTypeID(bitPattern: ObjectIdentifier(CMSampleBuffer.self).hashValue)
 }
 
 // MARK: - Readiness
@@ -585,7 +985,6 @@ public func CMSampleBufferDataIsReady(_ sbuf: CMSampleBuffer) -> Bool {
 
 public func CMSampleBufferSetDataReady(_ sbuf: CMSampleBuffer) -> OSStatus {
     sbuf.setReady()
-    return noErr
 }
 
 /// Calls the buffer's callback to make its data ready, if it isn't.
@@ -595,7 +994,11 @@ public func CMSampleBufferMakeDataReady(_ sbuf: CMSampleBuffer) -> OSStatus {
 
 public func CMSampleBufferSetDataFailed(_ sbuf: CMSampleBuffer, status: OSStatus) -> OSStatus {
     sbuf.setFailed(status)
-    return noErr
+}
+
+/// Makes a buffer ready when another's data is, or fail when it fails.
+public func CMSampleBufferTrackDataReadiness(_ sbuf: CMSampleBuffer, sampleBufferToTrack: CMSampleBuffer) -> OSStatus {
+    sbuf.track(sampleBufferToTrack)
 }
 
 public func CMSampleBufferHasDataFailed(_ sbuf: CMSampleBuffer, statusOut: UnsafeMutablePointer<OSStatus>?) -> Bool {
@@ -605,7 +1008,7 @@ public func CMSampleBufferHasDataFailed(_ sbuf: CMSampleBuffer, statusOut: Unsaf
 }
 
 /// Gives a buffer made without bytes its bytes.
-public func CMSampleBufferSetDataBuffer(_ sbuf: CMSampleBuffer, _ dataBuffer: CMBlockBuffer) -> OSStatus {
+public func CMSampleBufferSetDataBuffer(_ sbuf: CMSampleBuffer, newValue dataBuffer: CMBlockBuffer) -> OSStatus {
     sbuf.attach(data: dataBuffer)
 }
 
@@ -616,7 +1019,7 @@ public func CMSampleBufferSetDataBuffer(_ sbuf: CMSampleBuffer, _ dataBuffer: CM
 /// changed in place, so attachments are set through `sampleAttachments`.
 public func CMSampleBufferGetSampleAttachmentsArray(_ sbuf: CMSampleBuffer, createIfNecessary: Bool) -> CFArray? {
     guard let attachments = sbuf.sampleAttachments(create: createIfNecessary) else { return nil }
-    return NSArray(array: attachments.map { NSMutableDictionary(dictionary: $0) })
+    return NSArray(array: attachments)
 }
 
 public nonisolated(unsafe) let kCMSampleAttachmentKey_NotSync: CFString = "NotSync"
@@ -703,24 +1106,67 @@ extension CMSampleBuffer {
         sampleTimings: [CMSampleTimingInfo],
         sampleSizes: [Int]
     ) throws {
+        try self.init(
+            dataBuffer: dataBuffer, dataReady: true, formatDescription: formatDescription, numSamples: numSamples, sampleTimings: sampleTimings,
+            sampleSizes: sampleSizes, handler: nil)
+    }
+
+    /// Samples of bytes that a closure makes ready.
+    public convenience init(
+        dataBuffer: CMBlockBuffer?, dataReady: Bool = false, formatDescription: CMFormatDescription?, numSamples: CMItemCount,
+        sampleTimings: [CMSampleTimingInfo], sampleSizes: [Int], makeDataReadyHandler: @escaping CMSampleBufferMakeDataReadyHandler
+    ) throws {
+        try self.init(
+            dataBuffer: dataBuffer, dataReady: dataReady, formatDescription: formatDescription, numSamples: numSamples,
+            sampleTimings: sampleTimings, sampleSizes: sampleSizes, handler: makeDataReadyHandler)
+    }
+
+    private convenience init(
+        dataBuffer: CMBlockBuffer?, dataReady: Bool, formatDescription: CMFormatDescription?, numSamples: CMItemCount,
+        sampleTimings: [CMSampleTimingInfo], sampleSizes: [Int], handler: CMSampleBufferMakeDataReadyHandler?
+    ) throws {
         guard numSamples >= 0, [0, 1, numSamples].contains(sampleTimings.count), [0, 1, numSamples].contains(sampleSizes.count) else {
             throw Error.invalidEntryCount
         }
         self.init(
-            data: dataBuffer, image: nil, format: formatDescription, count: numSamples, timings: sampleTimings,
-            sizes: sampleSizes, ready: true, makeReady: nil
-        )
+            Contents(data: dataBuffer, format: formatDescription, count: numSamples, timings: sampleTimings, sizes: sampleSizes),
+            isReady: dataReady, makeReady: handler)
     }
 
     /// A picture, which the description must match.
     public convenience init(imageBuffer: CVImageBuffer, formatDescription: CMVideoFormatDescription, sampleTiming: CMSampleTimingInfo) throws {
+        try self.init(imageBuffer: imageBuffer, dataReady: true, formatDescription: formatDescription, sampleTiming: sampleTiming, handler: nil)
+    }
+
+    /// A picture that a closure makes ready.
+    public convenience init(
+        imageBuffer: CVImageBuffer, dataReady: Bool = false, formatDescription: CMVideoFormatDescription, sampleTiming: CMSampleTimingInfo,
+        makeDataReadyHandler: @escaping CMSampleBufferMakeDataReadyHandler
+    ) throws {
+        try self.init(
+            imageBuffer: imageBuffer, dataReady: dataReady, formatDescription: formatDescription, sampleTiming: sampleTiming,
+            handler: makeDataReadyHandler)
+    }
+
+    private convenience init(
+        imageBuffer: CVImageBuffer, dataReady: Bool, formatDescription: CMVideoFormatDescription, sampleTiming: CMSampleTimingInfo,
+        handler: CMSampleBufferMakeDataReadyHandler?
+    ) throws {
         guard CMVideoFormatDescriptionMatchesImageBuffer(formatDescription, imageBuffer: imageBuffer) else {
             throw Error.invalidMediaFormat
         }
         self.init(
-            data: nil, image: imageBuffer, format: formatDescription, count: 1, timings: [sampleTiming], sizes: [], ready: true,
-            makeReady: nil
-        )
+            Contents(image: imageBuffer, format: formatDescription, count: 1, timings: [sampleTiming]), isReady: dataReady, makeReady: handler)
+    }
+
+    /// Buffers that go together, with the tags that say which each is.
+    public convenience init(
+        taggedBuffers: [CMTaggedBuffer], presentationTimeStamp: CMTime, duration: CMTime, formatDescription: CMTaggedBufferGroupFormatDescription
+    ) {
+        self.init(
+            Contents(
+                taggedBuffers: taggedBuffers, format: formatDescription, count: 1,
+                timings: [CMSampleTimingInfo(duration: duration, presentationTimeStamp: presentationTimeStamp, decodeTimeStamp: .invalid)]))
     }
 
     /// Audio: frames of linear PCM, or packets of coded audio where the
@@ -732,48 +1178,79 @@ extension CMSampleBuffer {
         presentationTimeStamp: CMTime,
         packetDescriptions: [AudioStreamPacketDescription]
     ) throws {
-        var made: CMSampleBuffer?
-        let status = packetDescriptions.withUnsafeBufferPointer { packets in
-            CMAudioSampleBufferCreateWithPacketDescriptions(
-                allocator: nil, dataBuffer: dataBuffer, dataReady: true, makeDataReadyCallback: nil, refcon: nil,
-                formatDescription: formatDescription, sampleCount: numSamples, presentationTimeStamp: presentationTimeStamp,
-                packetDescriptions: packets.isEmpty ? nil : packets.baseAddress, sampleBufferOut: &made
-            )
-        }
-        try Self.check(status)
-        try self.init(copying: made!)
+        try self.init(
+            dataBuffer: dataBuffer, dataReady: true, formatDescription: formatDescription, numSamples: numSamples,
+            presentationTimeStamp: presentationTimeStamp, packetDescriptions: packetDescriptions, handler: nil)
     }
 
+    /// Audio that a closure makes ready.
+    public convenience init(
+        dataBuffer: CMBlockBuffer?, dataReady: Bool = false, formatDescription: CMFormatDescription, numSamples: CMItemCount,
+        presentationTimeStamp: CMTime, packetDescriptions: [AudioStreamPacketDescription],
+        makeDataReadyHandler: @escaping CMSampleBufferMakeDataReadyHandler
+    ) throws {
+        try self.init(
+            dataBuffer: dataBuffer, dataReady: dataReady, formatDescription: formatDescription, numSamples: numSamples,
+            presentationTimeStamp: presentationTimeStamp, packetDescriptions: packetDescriptions, handler: makeDataReadyHandler)
+    }
+
+    private convenience init(
+        dataBuffer: CMBlockBuffer?, dataReady: Bool, formatDescription: CMFormatDescription, numSamples: CMItemCount,
+        presentationTimeStamp: CMTime, packetDescriptions: [AudioStreamPacketDescription], handler: CMSampleBufferMakeDataReadyHandler?
+    ) throws {
+        guard packetDescriptions.isEmpty || packetDescriptions.count >= numSamples else { throw Error.invalidEntryCount }
+        var made: CMSampleBuffer?
+        try Self.check(
+            packetDescriptions.withUnsafeBufferPointer { packets in
+                CMAudioSampleBufferCreateWithPacketDescriptionsAndMakeDataReadyHandler(
+                    nil, dataBuffer, dataReady, formatDescription, numSamples, presentationTimeStamp, packets.isEmpty ? nil : packets.baseAddress,
+                    &made, nil)
+            })
+        self.init(made!.contents, isReady: dataReady, makeReady: handler)
+    }
+
+    /// Another buffer of the same samples, sharing their bytes or picture.
     public convenience init(copying sampleBuffer: CMSampleBuffer) throws {
-        guard sampleBuffer.isValid else { throw Error.invalidated }
-        self.init(
-            data: sampleBuffer.dataBuffer, image: sampleBuffer.image, format: sampleBuffer.format, count: sampleBuffer.count,
-            timings: sampleBuffer.timings, sizes: sampleBuffer.sizes, ready: sampleBuffer.isReady, makeReady: nil,
-            attachments: sampleBuffer.sampleAttachments(create: false)
-        )
+        self.init(sampleBuffer.contents, from: sampleBuffer)
+    }
+
+    /// Takes the attachments and readiness of the buffer it's of.
+    private convenience init(_ contents: Contents, from other: CMSampleBuffer) {
+        self.init(contents, isReady: other.isReady || !other.isValid)
+        takeAttachments(of: other)
+        if !other.isReady, other.isValid { _ = track(other) }
     }
 
     public convenience init(copying sampleBuffer: CMSampleBuffer, withNewTiming sampleTimings: [CMSampleTimingInfo]) throws {
-        var made: CMSampleBuffer?
-        let status = sampleTimings.withUnsafeBufferPointer {
-            CMSampleBufferCreateCopyWithNewTiming(
-                allocator: nil, sampleBuffer: sampleBuffer, sampleTimingEntryCount: $0.count, sampleTimingArray: $0.baseAddress,
-                sampleBufferOut: &made
-            )
-        }
-        try Self.check(status)
-        try self.init(copying: made!)
+        var contents = sampleBuffer.contents
+        guard [0, 1, contents.count].contains(sampleTimings.count) else { throw Error.invalidEntryCount }
+        contents.timings = sampleTimings
+        contents.outputTime = nil
+        self.init(contents, from: sampleBuffer)
     }
 
     public convenience init(copying sampleBuffer: CMSampleBuffer, forRange range: Range<Int>) throws {
-        var made: CMSampleBuffer?
-        try Self.check(
-            CMSampleBufferCopySampleBufferForRange(
-                allocator: nil, sampleBuffer: sampleBuffer, sampleRange: CFRange(location: range.lowerBound, length: range.count),
-                sampleBufferOut: &made
-            )
-        )
-        try self.init(copying: made!)
+        let samples = try sampleBuffer.samples(range)
+        self.init(samples.contents, from: samples)
+    }
+
+    /// Each sample in a buffer of its own.
+    public struct SingleSampleBuffers: Sequence, Sendable {
+
+        fileprivate let buffers: [CMSampleBuffer]
+
+        public struct Iterator: IteratorProtocol, Sendable {
+
+            fileprivate var buffers: ArraySlice<CMSampleBuffer>
+
+            public mutating func next() -> CMSampleBuffer? { buffers.popFirst() }
+        }
+
+        public func makeIterator() -> Iterator { Iterator(buffers: buffers[...]) }
+    }
+
+    public func singleSampleBuffers() throws -> SingleSampleBuffers {
+        SingleSampleBuffers(buffers: try singles())
     }
 
     // MARK: Reading
@@ -788,11 +1265,15 @@ extension CMSampleBuffer {
 
     public var decodeTimeStamp: CMTime { decodeTime }
 
-    public var outputPresentationTimeStamp: CMTime { presentationTime }
+    public var outputPresentationTimeStamp: CMTime { outputPresentationTime }
 
-    public var outputDecodeTimeStamp: CMTime { decodeTime }
+    public func setOutputPresentationTimeStamp(_ pts: CMTime) throws {
+        try Self.check(setOutputTime(pts))
+    }
 
-    public var outputDuration: CMTime { duration }
+    public var outputDecodeTimeStamp: CMTime { outputDecodeTime }
+
+    public var outputDuration: CMTime { outputDurationTime }
 
     public var totalSampleSize: Int { totalSize }
 
@@ -814,12 +1295,12 @@ extension CMSampleBuffer {
 
     public func sampleTimingInfos() throws -> [CMSampleTimingInfo] {
         guard isValid else { throw Error.invalidated }
-        guard !timings.isEmpty else { throw Error.bufferHasNoSampleTimingInfo }
         return timings
     }
 
     public func outputSampleTimingInfos() throws -> [CMSampleTimingInfo] {
-        try sampleTimingInfos()
+        guard isValid else { throw Error.invalidated }
+        return outputTimings
     }
 
     public func setDataBuffer(_ dataBuffer: CMBlockBuffer) throws {
@@ -833,8 +1314,8 @@ extension CMSampleBuffer {
 
     public func setDataReadiness(_ newValue: DataReadiness) throws {
         switch newValue {
-        case .ready: setReady()
-        case .failed(let status): setFailed(status)
+        case .ready: try Self.check(setReady())
+        case .failed(let status): try Self.check(setFailed(status))
         case .notReady: break
         }
     }
@@ -842,6 +1323,18 @@ extension CMSampleBuffer {
     public func makeDataReady() throws {
         try Self.check(prepareData())
     }
+
+    /// Becomes ready when another's data is, or fails when it fails.
+    public func trackDataReadiness(_ sampleBufferToTrack: CMSampleBuffer) throws {
+        try Self.check(track(sampleBufferToTrack))
+    }
+
+    /// Sets what's told that the buffer is being invalidated, once.
+    public func setInvalidateHandler(_ body: @escaping (CMSampleBuffer) throws -> Void) throws {
+        try Self.check(setInvalidateHandler { try? body($0) })
+    }
+
+    public static var typeID: CFTypeID { CMSampleBufferGetTypeID() }
 
     public func invalidate() throws {
         try Self.check(markInvalid())
@@ -852,26 +1345,28 @@ extension CMSampleBuffer {
     /// Each sample's attachments, to read and to set:
     /// `sampleBuffer.sampleAttachments[0][.notSync] = true`.
     public var sampleAttachments: SampleAttachmentsArray {
-        SampleAttachmentsArray(buffer: self)
+        get { SampleAttachmentsArray(buffer: self) }
+        set {}
     }
 
-    public struct SampleAttachmentsArray: Collection {
+    public struct SampleAttachmentsArray: Collection, Sendable {
 
         let buffer: CMSampleBuffer
 
         public var startIndex: Int { 0 }
 
-        public var endIndex: Int { Swift.max(buffer.count, 1) }
+        public var endIndex: Int { buffer.count }
 
         public func index(after i: Int) -> Int { i + 1 }
 
         public subscript(sample: Int) -> PerSampleAttachmentsDictionary {
-            PerSampleAttachmentsDictionary(buffer: buffer, index: sample)
+            get { PerSampleAttachmentsDictionary(buffer: buffer, index: sample) }
+            set {}
         }
     }
 
     /// One sample's attachments, which setting changes in the buffer.
-    public struct PerSampleAttachmentsDictionary: Sequence {
+    public struct PerSampleAttachmentsDictionary: Sequence, Sendable {
 
         public struct Key: RawRepresentable, Hashable, @unchecked Sendable {
 
@@ -889,6 +1384,12 @@ extension CMSampleBuffer {
             public static let earlierDisplayTimesAllowed = Key(rawValue: kCMSampleAttachmentKey_EarlierDisplayTimesAllowed)
             public static let displayImmediately = Key(rawValue: kCMSampleAttachmentKey_DisplayImmediately)
             public static let doNotDisplay = Key(rawValue: kCMSampleAttachmentKey_DoNotDisplay)
+            public static let hevcTemporalLevelInfo = Key(rawValue: kCMSampleAttachmentKey_HEVCTemporalLevelInfo)
+            public static let hevcTemporalSubLayerAccess = Key(rawValue: kCMSampleAttachmentKey_HEVCTemporalSubLayerAccess)
+            public static let hevcStepwiseTemporalSubLayerAccess = Key(rawValue: kCMSampleAttachmentKey_HEVCStepwiseTemporalSubLayerAccess)
+            public static let hevcSyncSampleNALUnitType = Key(rawValue: kCMSampleAttachmentKey_HEVCSyncSampleNALUnitType)
+            public static let audioIndependentSampleDecoderRefreshCount = Key(
+                rawValue: kCMSampleAttachmentKey_AudioIndependentSampleDecoderRefreshCount)
         }
 
         public typealias Element = (key: Key, value: Any)
@@ -902,9 +1403,16 @@ extension CMSampleBuffer {
             nonmutating set { buffer.setSampleAttachment(key.rawValue as String, newValue, at: index) }
         }
 
-        public func makeIterator() -> IndexingIterator<[Element]> {
-            let attachments = buffer.sampleAttachments(create: false).flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? [:]
-            return attachments.map { (key: Key(rawValue: $0.key as NSString), value: $0.value) }.makeIterator()
+        public struct Iterator: IteratorProtocol, @unchecked Sendable {
+
+            fileprivate var attachments: ArraySlice<(key: Key, value: Any)>
+
+            public mutating func next() -> (key: Key, value: Any)? { attachments.popFirst() }
+        }
+
+        public func makeIterator() -> Iterator {
+            let attachments = buffer.sampleAttachments(at: index) ?? [:]
+            return Iterator(attachments: attachments.compactMap { key, value in (swift(key) as? String).map { (key: Key(rawValue: $0 as NSString), value: value) } }[...])
         }
     }
 }
