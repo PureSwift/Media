@@ -262,11 +262,9 @@ Apple's are: changing one doesn't change its copies.
 Where they differ from Apple's:
 
 - `CMTime` and `CMTimeRange` are `MediaCore`'s `MediaTime` and
-  `MediaTimeRange`. A time made from seconds is rounded to the nearest one
-  its timescale has, where Apple's is cut off. Sums with infinite,
-  indefinite or overflowing times can differ, and so can the `union` and
-  `intersection` of ranges that are apart, empty or endless; the C functions
-  for those do as Apple's do.
+  `MediaTimeRange`, which add up, compare and round as Apple's do.
+  `CMTime(seconds:preferredTimescale:)` drops what its timescale can't
+  hold, as Apple's does; `MediaTime(seconds:timescale:)` gives the nearest.
 - A display has no genlock signal here, so `CMClock.genlockClock` is nil.
 - `init(referencing:)`, which wraps an object of CoreFoundation's, isn't
   declared, as there are none.
