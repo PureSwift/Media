@@ -90,13 +90,6 @@ public final class CMSampleBuffer: @unchecked Sendable {
 
         /// The buffer whose data it waits for.
         var tracked: CMSampleBuffer?
-
-        /// Those waiting for this one's.
-        var trackers: [Weak] = []
-    }
-
-    private struct Weak {
-        weak var buffer: CMSampleBuffer?
     }
 
     private let lock = NSLock()
@@ -146,10 +139,9 @@ public final class CMSampleBuffer: @unchecked Sendable {
     /// Another buffer of these, which becomes ready when this one does, and
     /// takes the attachments that propagate, or all.
     func copy(_ contents: Contents, allAttachments: Bool = false) -> CMSampleBuffer {
-        let (isReady, failure) = lock.withLock { (readiness.isReady, readiness.failure) }
-        let copy = CMSampleBuffer(contents, isReady: isReady || !isValid)
+        let copy = CMSampleBuffer(contents)
         copy.takeAttachments(of: self, all: allAttachments)
-        if let failure { copy.lock.withLock { copy.readiness.failure = failure } } else if !isReady, isValid { _ = copy.track(self) }
+        copy.takeReadiness(of: self)
         return copy
     }
 
@@ -195,9 +187,53 @@ public final class CMSampleBuffer: @unchecked Sendable {
 
     // MARK: Readiness
 
-    var isReady: Bool { lock.withLock { valid && readiness.isReady } }
+    /// Whether its data is there. One that waits for another finds out when
+    /// it's asked, and says so then, as Apple's does.
+    var isReady: Bool { settle() == .ready }
 
-    var failedStatus: OSStatus? { lock.withLock { readiness.failure } }
+    /// What its data failed with, found out likewise.
+    var failedStatus: OSStatus? {
+        if case .failed(let status) = settle() { return status }
+        return nil
+    }
+
+    /// Whether its data is there, by itself or by the buffer it waits for.
+    /// `waiting` are those that asked, as buffers can wait for each other.
+    private func known(_ waiting: Set<ObjectIdentifier> = []) -> DataReadiness {
+        let (isValid, current) = lock.withLock { (valid, readiness) }
+        guard isValid else { return waiting.isEmpty ? .notReady : .failed(kCMSampleBufferError_DataCanceled) }
+        if let failure = current.failure { return .failed(failure) }
+        if current.isReady { return .ready }
+        let waiting = waiting.union([ObjectIdentifier(self)])
+        guard let tracked = current.tracked, !waiting.contains(ObjectIdentifier(tracked)) else { return .notReady }
+        return tracked.known(waiting)
+    }
+
+    /// What's known, which it is from then on.
+    @discardableResult
+    private func settle() -> DataReadiness {
+        let readiness = known()
+        become(readiness)
+        return readiness
+    }
+
+    /// Makes it ready or failed, unless it's either already, and says so if
+    /// asked.
+    private func become(_ new: DataReadiness, tells: Bool = true) {
+        guard new != .notReady else { return }
+        let isNew = lock.withLock {
+            guard valid, !readiness.isReady, readiness.failure == nil else { return false }
+            if case .failed(let status) = new { readiness = Readiness(isReady: false, failure: status) } else { readiness = Readiness(isReady: true) }
+            return true
+        }
+        guard isNew, tells else { return }
+        if case .failed(let status) = new {
+            NotificationCenter.default.post(
+                name: Self.dataFailed, object: self, userInfo: [kCMSampleBufferNotificationParameter_OSStatus as String: NSNumber(value: status)])
+        } else {
+            NotificationCenter.default.post(name: Self.dataBecameReady, object: self)
+        }
+    }
 
     /// What's wrong with changing its readiness, if it's done already.
     private var settledStatus: OSStatus? {
@@ -207,44 +243,20 @@ public final class CMSampleBuffer: @unchecked Sendable {
         }
     }
 
-    /// Makes it ready, and those waiting for it. Apple's say so only once
-    /// they're asked whether they are.
-    private func becomeReady(tells: Bool) {
-        let trackers: [Weak]? = lock.withLock {
-            guard !readiness.isReady, readiness.failure == nil, valid else { return nil }
-            readiness.isReady = true
-            readiness.make = nil
-            readiness.tracked = nil
-            defer { readiness.trackers = [] }
-            return readiness.trackers
-        }
-        guard let trackers else { return }
-        if tells { NotificationCenter.default.post(name: Self.dataBecameReady, object: self) }
-        for tracker in trackers { tracker.buffer?.becomeReady(tells: true) }
-    }
-
     func setReady() -> OSStatus {
-        if let settledStatus, !isReady { return settledStatus }
-        becomeReady(tells: true)
+        let (isValid, current) = lock.withLock { (valid, readiness) }
+        guard isValid else { return kCMSampleBufferError_Invalidated }
+        if let failure = current.failure { return failure }
+        become(.ready)
         return noErr
     }
 
-    func setFailed(_ status: OSStatus, tells: Bool = true) -> OSStatus {
-        if let settledStatus {
-            return settledStatus == failedStatus ? kCMSampleBufferError_DataFailed : settledStatus
-        }
-        let trackers = lock.withLock {
-            readiness.failure = status == noErr ? kCMSampleBufferError_DataFailed : status
-            readiness.make = nil
-            readiness.tracked = nil
-            defer { readiness.trackers = [] }
-            return readiness.trackers
-        }
-        if tells {
-            NotificationCenter.default.post(
-                name: Self.dataFailed, object: self, userInfo: [kCMSampleBufferNotificationParameter_OSStatus as String: NSNumber(value: status)])
-        }
-        for tracker in trackers { _ = tracker.buffer?.setFailed(status) }
+    func setFailed(_ status: OSStatus) -> OSStatus {
+        let (isValid, current) = lock.withLock { (valid, readiness) }
+        guard isValid else { return kCMSampleBufferError_Invalidated }
+        guard current.failure == nil else { return kCMSampleBufferError_DataFailed }
+        guard !current.isReady else { return kCMSampleBufferError_AlreadyHasDataBuffer }
+        become(.failed(status == noErr ? kCMSampleBufferError_DataFailed : status))
         return noErr
     }
 
@@ -252,30 +264,43 @@ public final class CMSampleBuffer: @unchecked Sendable {
     /// one it waits for. A handler that fails can be tried again.
     func prepareData(_ waiting: Set<ObjectIdentifier> = []) -> OSStatus {
         let (isValid, current) = lock.withLock { (valid, readiness) }
-        guard isValid else { return kCMSampleBufferError_Invalidated }
+        guard isValid else { return waiting.isEmpty ? kCMSampleBufferError_Invalidated : kCMSampleBufferError_DataCanceled }
         if let failure = current.failure { return failure }
         if current.isReady { return noErr }
+        let status: OSStatus
         if let make = current.make {
-            let status = make(self)
-            if status == noErr { becomeReady(tells: false) }
-            return status
+            status = make(self)
+        } else {
+            let waiting = waiting.union([ObjectIdentifier(self)])
+            guard let tracked = current.tracked, !waiting.contains(ObjectIdentifier(tracked)) else { return kCMSampleBufferError_BufferNotReady }
+            status = tracked.prepareData(waiting)
         }
-        // Buffers can wait for each other, though neither's is made then.
-        guard let tracked = current.tracked, !waiting.contains(ObjectIdentifier(tracked)) else { return kCMSampleBufferError_BufferNotReady }
-        return tracked.prepareData(waiting.union([ObjectIdentifier(self)]))
+        if status == noErr { become(.ready, tells: false) }
+        return status
     }
 
     /// Makes it ready when another's data is, or fail when that fails.
     func track(_ other: CMSampleBuffer) -> OSStatus {
         if let settledStatus { return settledStatus }
         guard other !== self else { return kCMSampleBufferError_AlreadyHasDataBuffer }
-        let (isReady, failure) = other.lock.withLock {
-            if !other.readiness.isReady, other.readiness.failure == nil { other.readiness.trackers.append(Weak(buffer: self)) }
-            return (other.readiness.isReady, other.readiness.failure)
-        }
-        if let failure { return setFailed(failure, tells: false) }
-        if isReady { becomeReady(tells: true) } else { lock.withLock { readiness.tracked = other } }
+        lock.withLock { readiness.tracked = other }
+        settle()
         return noErr
+    }
+
+    /// Starts as ready as the buffer it's a copy of, which it waits for if
+    /// that isn't. One of no more than an invalidated buffer has nothing to
+    /// wait for.
+    private func takeReadiness(of other: CMSampleBuffer) {
+        let known = other.isValid ? other.known() : .ready
+        lock.withLock {
+            readiness =
+                switch known {
+                case .ready: Readiness(isReady: true)
+                case .failed(let status): Readiness(isReady: false, failure: status)
+                case .notReady: Readiness(isReady: false, tracked: other)
+                }
+        }
     }
 
     func attach(data buffer: CMBlockBuffer) -> OSStatus {
@@ -322,7 +347,7 @@ public final class CMSampleBuffer: @unchecked Sendable {
     func sampleAttachments(create: Bool) -> [NSMutableDictionary]? {
         lock.withLock {
             guard valid else { return nil }
-            if stored.sampleAttachments == nil, create { stored.sampleAttachments = (0..<stored.count).map { _ in NSMutableDictionary() } }
+            if stored.sampleAttachments == nil, create { stored.sampleAttachments = (0..<max(stored.count, 0)).map { _ in NSMutableDictionary() } }
             return stored.sampleAttachments
         }
     }
@@ -374,7 +399,7 @@ extension CMSampleBuffer.Contents {
 
     var duration: CMTime {
         guard let first = timings.first else { return .zero }
-        if timings.count == 1 { return first.duration * Int64(max(count, 1)) }
+        if timings.count == 1 { return first.duration * Int64(count == 0 ? 1 : count) }
         return timings.dropFirst().reduce(first.duration) { $0 + $1.duration }
     }
 
@@ -575,10 +600,12 @@ extension CMSampleBuffer {
 // MARK: - Making
 
 /// Checks that timings and sizes are given one for each sample, one for
-/// all, or none.
+/// all, or none. Apple's lets a count be negative, of no samples.
 private func check(count: Int, timingCount: Int, timings: UnsafePointer<CMSampleTimingInfo>?, sizeCount: Int, sizes: UnsafePointer<Int>?) -> OSStatus {
-    guard count >= 0 else { return kCMSampleBufferError_InvalidEntryCount }
-    guard [0, 1, count].contains(timingCount), [0, 1, count].contains(sizeCount) else { return kCMSampleBufferError_InvalidEntryCount }
+    guard [0, 1, count].contains(timingCount), [0, 1, count].contains(sizeCount), count != 0 || sizeCount == 0 else {
+        return kCMSampleBufferError_InvalidEntryCount
+    }
+    guard timingCount >= 0, sizeCount >= 0 else { return kCMSampleBufferError_AllocationFailed }
     guard timingCount == 0 || timings != nil, sizeCount == 0 || sizes != nil else { return kCMSampleBufferError_RequiredParameterMissing }
     return noErr
 }
@@ -905,7 +932,7 @@ public func CMSampleBufferGetSampleTimingInfoArray(
     entriesNeededOut timingArrayEntriesNeededOut: UnsafeMutablePointer<CMItemCount>?
 ) -> OSStatus {
     guard sbuf.isValid else { return kCMSampleBufferError_Invalidated }
-    return fill(sbuf.timings, numSampleTimingEntries, timingArrayOut, timingArrayEntriesNeededOut)
+    return fill(sbuf.timings, orStatus: kCMSampleBufferError_BufferHasNoSampleTimingInfo, numSampleTimingEntries, timingArrayOut, timingArrayEntriesNeededOut)
 }
 
 public func CMSampleBufferGetOutputSampleTimingInfoArray(
@@ -915,7 +942,7 @@ public func CMSampleBufferGetOutputSampleTimingInfoArray(
     entriesNeededOut timingArrayEntriesNeededOut: UnsafeMutablePointer<CMItemCount>?
 ) -> OSStatus {
     guard sbuf.isValid else { return kCMSampleBufferError_Invalidated }
-    return fill(sbuf.outputTimings, timingArrayEntries, timingArrayOut, timingArrayEntriesNeededOut)
+    return fill(sbuf.outputTimings, orStatus: kCMSampleBufferError_BufferHasNoSampleTimingInfo, timingArrayEntries, timingArrayOut, timingArrayEntriesNeededOut)
 }
 
 /// The sizes as given, one for each sample or one for all.
@@ -926,12 +953,17 @@ public func CMSampleBufferGetSampleSizeArray(
     entriesNeededOut sizeArrayEntriesNeededOut: UnsafeMutablePointer<CMItemCount>?
 ) -> OSStatus {
     guard sbuf.isValid else { return kCMSampleBufferError_Invalidated }
-    guard !sbuf.sizes.isEmpty else { return kCMSampleBufferError_BufferHasNoSampleSizes }
-    return fill(sbuf.sizes, sizeArrayEntries, sizeArrayOut, sizeArrayEntriesNeededOut)
+    return fill(sbuf.sizes, orStatus: kCMSampleBufferError_BufferHasNoSampleSizes, sizeArrayEntries, sizeArrayOut, sizeArrayEntriesNeededOut)
 }
 
-private func fill<Element>(_ elements: [Element], _ capacity: Int, _ out: UnsafeMutablePointer<Element>?, _ needed: UnsafeMutablePointer<CMItemCount>?) -> OSStatus {
+/// Copies elements if there's where to, and says how many there are;
+/// `none` if there are none.
+private func fill<Element>(
+    _ elements: [Element], orStatus none: OSStatus, _ capacity: Int, _ out: UnsafeMutablePointer<Element>?,
+    _ needed: UnsafeMutablePointer<CMItemCount>?
+) -> OSStatus {
     needed?.pointee = elements.count
+    guard !elements.isEmpty else { return none }
     guard let out else { return noErr }
     guard capacity >= elements.count else { return kCMSampleBufferError_ArrayTooSmall }
     out.update(from: elements, count: elements.count)
@@ -1125,7 +1157,9 @@ extension CMSampleBuffer {
         dataBuffer: CMBlockBuffer?, dataReady: Bool, formatDescription: CMFormatDescription?, numSamples: CMItemCount,
         sampleTimings: [CMSampleTimingInfo], sampleSizes: [Int], handler: CMSampleBufferMakeDataReadyHandler?
     ) throws {
-        guard numSamples >= 0, [0, 1, numSamples].contains(sampleTimings.count), [0, 1, numSamples].contains(sampleSizes.count) else {
+        guard [0, 1, numSamples].contains(sampleTimings.count), [0, 1, numSamples].contains(sampleSizes.count),
+            numSamples != 0 || sampleSizes.isEmpty
+        else {
             throw Error.invalidEntryCount
         }
         self.init(
@@ -1216,9 +1250,9 @@ extension CMSampleBuffer {
 
     /// Takes the attachments and readiness of the buffer it's of.
     private convenience init(_ contents: Contents, from other: CMSampleBuffer) {
-        self.init(contents, isReady: other.isReady || !other.isValid)
+        self.init(contents)
         takeAttachments(of: other)
-        if !other.isReady, other.isValid { _ = track(other) }
+        takeReadiness(of: other)
     }
 
     public convenience init(copying sampleBuffer: CMSampleBuffer, withNewTiming sampleTimings: [CMSampleTimingInfo]) throws {
@@ -1308,8 +1342,7 @@ extension CMSampleBuffer {
     }
 
     public var dataReadiness: DataReadiness {
-        if let failure = failedStatus { return .failed(failure) }
-        return isReady ? .ready : .notReady
+        settle()
     }
 
     public func setDataReadiness(_ newValue: DataReadiness) throws {
