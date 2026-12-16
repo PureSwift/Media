@@ -27,7 +27,12 @@ final class AudioUnitComponent: @unchecked Sendable {
     }
 
     private init(subType: OSType, type: OSType = kAudioUnitType_Output, name: String) {
-        self.factory = { .success(AudioUnitInstance($0)) }
+        self.factory = { component in
+            if type == kAudioUnitType_Mixer || subType == kAudioUnitSubType_Varispeed {
+                return .success(MixingUnit(component))
+            }
+            return .success(AudioUnitInstance(component))
+        }
         self.subclass = nil
         self.version = 0x1_0600
         self.description = AudioComponentDescription(
@@ -43,6 +48,11 @@ final class AudioUnitComponent: @unchecked Sendable {
         AudioUnitComponent(subType: kAudioUnitSubType_GenericOutput, name: "Apple: GenericOutput"),
         AudioUnitComponent(subType: kAudioUnitSubType_SystemOutput, name: "Apple: SystemOutputUnit"),
         AudioUnitComponent(subType: kAudioUnitSubType_AUConverter, type: kAudioUnitType_FormatConverter, name: "Apple: AUConverter"),
+        AudioUnitComponent(subType: kAudioUnitSubType_MultiChannelMixer, type: kAudioUnitType_Mixer, name: "Apple: AUMultiChannelMixer"),
+        AudioUnitComponent(subType: kAudioUnitSubType_StereoMixer, type: kAudioUnitType_Mixer, name: "Apple: AUMixer"),
+        AudioUnitComponent(subType: kAudioUnitSubType_3DMixer, type: kAudioUnitType_Mixer, name: "Apple: AU3DMixer"),
+        AudioUnitComponent(subType: kAudioUnitSubType_SpatialMixer, type: kAudioUnitType_Mixer, name: "Apple: AUSpatialMixer"),
+        AudioUnitComponent(subType: kAudioUnitSubType_Varispeed, type: kAudioUnitType_FormatConverter, name: "Apple: AUVarispeed"),
     ]
 
     private static let registryLock = NSLock()
@@ -104,7 +114,7 @@ struct AudioComponentError: Error {
 /// for as many frames of input as the output's frames make, into the
 /// caller's buffers when nothing is converted and its own when something
 /// is; and more frames than the slice's most are refused.
-final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
+class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
 
     struct Listener {
         let id: AudioUnitPropertyID
@@ -119,14 +129,14 @@ final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
 
     /// Held to change it and to render; a render's callbacks may call back
     /// in.
-    private let lock = NSRecursiveLock()
+    let lock = NSRecursiveLock()
 
     private var inputFormat: AudioStreamBasicDescription
-    private var outputFormat: AudioStreamBasicDescription
-    private var maximumFrames: UInt32
+    private(set) var outputFormat: AudioStreamBasicDescription
+    private(set) var maximumFrames: UInt32
     private var renderCallback: AURenderCallbackStruct?
     private var channelMap: [Int32]?
-    private var isInitialized = false
+    private(set) var isInitialized = false
     private var isRunning = false
     private var lastRenderError: OSStatus = noErr
     private var gain = DeviceGain()
@@ -203,6 +213,22 @@ final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
 
     /// The converter from input to output, if they differ. Called with the
     /// lock held.
+    private var speed: Double = 1
+
+    func setSpeed(_ rate: Double) -> OSStatus {
+        guard rate.isFinite, rate > 0, rate <= 16 else { return kAudioUnitErr_InvalidParameter }
+        guard rate != speed else { return noErr }
+        let previous = speed
+        speed = rate
+        guard isInitialized else { return noErr }
+        let status = makeConverter()
+        if status != noErr {
+            speed = previous
+            _ = makeConverter()
+        }
+        return status
+    }
+
     private func makeConverter() -> OSStatus {
         if let converter { AudioConverterDispose(converter) }
         converter = nil
@@ -211,6 +237,7 @@ final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
         // A rate of 0 is the other side's.
         if input.mSampleRate == 0 { input.mSampleRate = output.mSampleRate }
         if output.mSampleRate == 0 { output.mSampleRate = input.mSampleRate }
+        input.mSampleRate *= speed
         guard input != output || channelMap != nil else { return noErr }
         var made: AudioConverterRef?
         guard AudioConverterNew(&input, &output, &made) == noErr, let made else { return kAudioUnitErr_FormatNotSupported }
@@ -277,7 +304,7 @@ final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
         let inputRate = inputFormat.mSampleRate == 0 ? outputFormat.mSampleRate : inputFormat.mSampleRate
         let outputRate = outputFormat.mSampleRate == 0 ? inputRate : outputFormat.mSampleRate
         inputTime = AudioTimeStamp()
-        inputTime.mSampleTime = time.pointee.mSampleTime * inputRate / outputRate
+        inputTime.mSampleTime = time.pointee.mSampleTime * inputRate * speed / outputRate
         inputTime.mFlags = .sampleTimeValid
         inputStatus = noErr
         let context = InputContext(unit: self, proc: proc, refCon: refCon)
