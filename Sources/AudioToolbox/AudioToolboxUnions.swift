@@ -210,7 +210,8 @@ extension AudioUnitParameterEvent {
     /// The change, of one kind or the other.
     public struct __Unnamed_union_eventValues: @unchecked Sendable {
 
-        private var storage = CUnion3()
+        // Both alternatives have four-byte alignment. The longest occupies 16 bytes.
+        private var storage = __Unnamed_struct_ramp()
 
         public init() {}
 
@@ -223,13 +224,16 @@ extension AudioUnitParameterEvent {
         }
 
         public var ramp: __Unnamed_struct_ramp {
-            get { storage.load() }
-            set { storage.store(newValue) }
+            get { storage }
+            set { storage = newValue }
         }
 
         public var immediate: __Unnamed_struct_immediate {
-            get { storage.load() }
-            set { storage.store(newValue) }
+            get { .init(bufferOffset: UInt32(bitPattern: storage.startBufferOffset), value: Float(bitPattern: storage.durationInFrames)) }
+            set {
+                storage.startBufferOffset = Int32(bitPattern: newValue.bufferOffset)
+                storage.durationInFrames = newValue.value.bitPattern
+            }
         }
     }
 }
