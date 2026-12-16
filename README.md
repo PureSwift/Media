@@ -232,8 +232,8 @@ let player = try Player(url: "movie.mkv", options: options)
 
 ## Apple's names
 
-All that Apple's CoreVideo, VideoToolbox and AudioToolbox declare for Swift
-is declared here on Linux, with the names, types and values of the macOS 27
+All that Apple's CoreAudioTypes, CoreMedia, CoreVideo, VideoToolbox and
+AudioToolbox declare for Swift is declared here on Linux, with the names, types and values of the macOS 27
 SDK. What they take of frameworks that Linux hasn't is declared beside them,
 as much of it as they use:
 
@@ -296,10 +296,26 @@ that Swift's bridge to, `CFDictionary` and the rest are Foundation's
 classes: `NSDictionary`, `NSString` and the like.
 
 A `CVDisplayLink` calls back for each picture by the host's clock, as
-there's no display's to ask. Where they differ from Apple's: the array of a sample
-buffer's attachments that `CMSampleBufferGetSampleAttachmentsArray` gives
-is a copy, so changes go through `sampleAttachments`; and an audio format
-description doesn't keep a channel layout.
+there's no display's to ask.
+
+CoreMedia has the rest of Apple's too: clocks and timebases with their
+timers, buffer queues and their triggers, memory pools, metadata's
+identifiers and data types, tags, and format descriptions read from and
+written to a movie's sample descriptions. macOS 26's `CMReadySampleBuffer`,
+`CMReadOnlyDataBlockBuffer` and `CMMutableDataBlockBuffer` are values, as
+Apple's are: changing one doesn't change its copies.
+
+Where they differ from Apple's:
+
+- `CMTime` and `CMTimeRange` are `MediaCore`'s `MediaTime` and
+  `MediaTimeRange`. A time made from seconds is rounded to the nearest one
+  its timescale has, where Apple's is cut off. Sums with infinite,
+  indefinite or overflowing times can differ, and so can the `union` and
+  `intersection` of ranges that are apart, empty or endless; the C functions
+  for those do as Apple's do.
+- A display has no genlock signal here, so `CMClock.genlockClock` is nil.
+- `init(referencing:)`, which wraps an object of CoreFoundation's, isn't
+  declared, as there are none.
 
 ## VideoToolbox
 

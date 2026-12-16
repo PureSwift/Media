@@ -274,6 +274,27 @@ extension Sequence where Element: CMTag {
     }
 }
 
+/// A tag as C has it, which in Swift is `CMTag`.
+public struct __CMTag: Hashable, Sendable {
+
+    public var category: UInt32
+
+    public var dataType: UInt32
+
+    public var value: UInt64
+
+    public init(category: UInt32, dataType: UInt32, value: UInt64) {
+        self.category = category
+        self.dataType = dataType
+        self.value = value
+    }
+}
+
+/// The projection of half a sphere, which is the one tag that Apple's SDK
+/// doesn't keep from Swift.
+public let kCMTagProjectionTypeHalfEquirectangular = __CMTag(
+    category: 0x7072_6F6A, dataType: 5, value: CMProjectionType.halfEquirectangular.rawValue)
+
 // MARK: Buffers
 
 /// A sample or pixel buffer, and the tags that say which of a group it is.
@@ -314,5 +335,42 @@ public final class __CMTaggedBufferGroup: Sendable {
 
     public init(taggedBuffers: [CMTaggedBuffer]) {
         self.taggedBuffers = taggedBuffers
+    }
+}
+
+// MARK: - Descriptions of groups
+
+extension CMFormatDescription {
+
+    /// A group of buffers, with the tags and format of each.
+    public convenience init(taggedBuffers: [CMTaggedBuffer]) {
+        self.init(taggedBuffers: taggedBuffers, extensions: nil)
+    }
+
+    public convenience init(taggedBuffers: [CMTaggedBuffer], extensions: Extensions?) {
+        self.init(
+            mediaType: kCMMediaType_TaggedBufferGroup, mediaSubType: kCMMediaType_TaggedBufferGroup, extensions: extensions?.dictionary,
+            taggedFormats: taggedBuffers.map { ($0.tags, $0.format) })
+    }
+
+    /// Whether a group has as many buffers as the one this was made of,
+    /// which is all Apple's looks at: their tags and formats may be others.
+    public func matchesTaggedBufferGroup(_ taggedBuffers: [CMTaggedBuffer]) -> Bool {
+        taggedFormats?.count == taggedBuffers.count
+    }
+
+    /// The tags of each of the buffers that a description of video decodes
+    /// to. None are told here.
+    public var tagCollections: [[CMTag]]? { nil }
+}
+
+extension CMTaggedBuffer {
+
+    /// What its buffer is of.
+    fileprivate var format: CMFormatDescription? {
+        switch buffer {
+        case .sampleBuffer(let buffer): CMSampleBufferGetFormatDescription(buffer)
+        case .pixelBuffer(let buffer): try? CMFormatDescription(imageBuffer: buffer)
+        }
     }
 }

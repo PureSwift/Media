@@ -112,11 +112,34 @@ extension AttachmentStore {
     }
 }
 
-extension CVBuffer {
+/// A buffer that values are attached to: one of CoreVideo's, or of
+/// CoreMedia's.
+package protocol CVAttachmentBearer: AnyObject {
 
-    func rawAttachment(_ key: String) -> (value: CVAttachmentRawValue, mode: CVAttachmentMode)? {
+    func rawAttachment(_ key: String) -> (value: CVAttachmentRawValue, mode: CVAttachmentMode)?
+
+    /// Attaches a value, or removes the one there is.
+    func setRawAttachment(_ key: String, _ value: CVAttachmentRawValue?, mode: CVAttachmentMode)
+
+    /// The attachments of a mode.
+    func rawAttachments(_ mode: CVAttachmentMode) -> [String: CFTypeRef]
+
+    func removeRawAttachments()
+}
+
+extension CVBuffer: CVAttachmentBearer {
+
+    package func rawAttachment(_ key: String) -> (value: CVAttachmentRawValue, mode: CVAttachmentMode)? {
         attachment(key).flatMap { attachment in CVAttachmentRawValue(any: attachment.value).map { ($0, attachment.mode) } }
     }
+
+    package func setRawAttachment(_ key: String, _ value: CVAttachmentRawValue?, mode: CVAttachmentMode) {
+        if let value { setAttachment(key, value.object, mode: mode) } else { removeAttachment(key) }
+    }
+
+    package func rawAttachments(_ mode: CVAttachmentMode) -> [String: CFTypeRef] { attachments(mode) }
+
+    package func removeRawAttachments() { removeAllAttachments() }
 }
 
 /// A buffer's attachments, each a property of its type: of a buffer that
@@ -128,18 +151,18 @@ public struct CVAttachmentAccess<Keys>: ~Copyable where Keys: CVAttachmentKeyDef
 
     struct Store: AttachmentStore {
 
-        let buffer: CVBuffer
+        let buffer: any CVAttachmentBearer
 
         func raw(_ key: String) -> (value: CVAttachmentRawValue, mode: CVAttachmentMode)? { buffer.rawAttachment(key) }
 
         func setRaw(_ key: String, _ value: CVAttachmentRawValue?, mode: CVAttachmentMode) {
-            if let value { buffer.setAttachment(key, value.object, mode: mode) } else { buffer.removeAttachment(key) }
+            buffer.setRawAttachment(key, value, mode: mode)
         }
     }
 
     var store: Store
 
-    init(_ buffer: CVBuffer) {
+    package init(_ buffer: any CVAttachmentBearer) {
         store = Store(buffer: buffer)
     }
 
@@ -172,12 +195,14 @@ public struct CVAttachmentAccess<Keys>: ~Copyable where Keys: CVAttachmentKeyDef
 
     public func copy() -> CVAttachmentContainer<Keys> {
         CVAttachmentContainer(
-            propagated: store.buffer.attachments(.shouldPropagate), nonPropagated: store.buffer.attachments(.shouldNotPropagate))
+            propagated: store.buffer.rawAttachments(.shouldPropagate), nonPropagated: store.buffer.rawAttachments(.shouldNotPropagate))
     }
 
     /// Copies the attachments that propagate from another buffer's.
     public mutating func propagate(from other: borrowing CVAttachmentAccess<Keys>) {
-        CVBufferPropagateAttachments(other.store.buffer, store.buffer)
+        for (key, value) in other.store.buffer.rawAttachments(.shouldPropagate) {
+            store.buffer.setRawAttachment(key, CVAttachmentRawValue(any: value), mode: .shouldPropagate)
+        }
     }
 
     public mutating func update(from store: CVAttachmentContainer<Keys>) {
@@ -185,7 +210,7 @@ public struct CVAttachmentAccess<Keys>: ~Copyable where Keys: CVAttachmentKeyDef
     }
 
     public mutating func removeAll() {
-        store.buffer.removeAllAttachments()
+        store.buffer.removeRawAttachments()
     }
 
     /// The mode a key's value is attached with; nil if it isn't.

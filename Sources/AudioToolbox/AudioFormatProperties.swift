@@ -24,26 +24,6 @@ public struct AudioFormatInfo {
     }
 }
 
-/// One of the formats a stream can be decoded as, and its speakers.
-public struct AudioFormatListItem: Hashable, Sendable {
-
-    public var mASBD: AudioStreamBasicDescription
-
-    public var mChannelLayoutTag: AudioChannelLayoutTag
-
-    /// C's structure ends at a multiple of eight bytes.
-    private var padding: UInt32 = 0
-
-    public init() {
-        self.init(mASBD: AudioStreamBasicDescription(), mChannelLayoutTag: 0)
-    }
-
-    public init(mASBD: AudioStreamBasicDescription, mChannelLayoutTag: AudioChannelLayoutTag) {
-        self.mASBD = mASBD
-        self.mChannelLayoutTag = mChannelLayoutTag
-    }
-}
-
 // MARK: Properties
 
 public let kAudioFormatProperty_FormatInfo: AudioFormatPropertyID = 0x666D_7469  // 'fmti'

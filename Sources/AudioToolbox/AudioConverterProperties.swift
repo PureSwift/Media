@@ -67,11 +67,6 @@ public let kAudioConverterSampleRateConverterComplexity_MinimumPhase: UInt32 = 0
 
 // MARK: Results
 
-public let kAudio_UnimplementedError: OSStatus = -4
-public let kAudio_FileNotFoundError: OSStatus = -43
-public let kAudio_ParamError: OSStatus = -50
-public let kAudio_MemFullError: OSStatus = -108
-
 public let kAudioConverterErr_FormatNotSupported: OSStatus = 0x666D_743F  // 'fmt?'
 public let kAudioConverterErr_OperationNotSupported: OSStatus = 0x6F70_3F3F  // 'op??'
 public let kAudioConverterErr_PropertyNotSupported: OSStatus = 0x7072_6F70  // 'prop'

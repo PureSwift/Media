@@ -18,6 +18,36 @@ public typealias CMTimeValue = Int64
 
 public typealias CMTimeScale = Int32
 
+/// Which run of a timeline a time belongs to: a loop's second pass starts
+/// over with a higher one. Usually 0.
+public typealias CMTimeEpoch = Int64
+
+public let kCMTimeMaxTimescale: Int = 2147483647
+
+/// Whether a time is a number, or what it is instead.
+public struct CMTimeFlags: OptionSet, Hashable, Sendable {
+
+    public let rawValue: UInt32
+
+    public init(rawValue: UInt32) {
+        self.rawValue = rawValue
+    }
+
+    /// Without it a time is invalid, whatever else it has.
+    public static let valid = CMTimeFlags(rawValue: 1)
+
+    public static let hasBeenRounded = CMTimeFlags(rawValue: 2)
+
+    public static let positiveInfinity = CMTimeFlags(rawValue: 4)
+
+    public static let negativeInfinity = CMTimeFlags(rawValue: 8)
+
+    public static let indefinite = CMTimeFlags(rawValue: 16)
+
+    /// Those of times that aren't numbers: their values mean nothing.
+    public static let impliedValueFlagsMask = CMTimeFlags(rawValue: 28)
+}
+
 /// A track's number in its asset.
 public typealias CMPersistentTrackID = Int32
 
@@ -47,25 +77,55 @@ public enum CMTimeRoundingMethod: UInt32, Hashable, Sendable {
 
 extension MediaTime {
 
+    /// An invalid time.
+    public init() {
+        self = .invalid
+    }
+
+    public init(value: CMTimeValue, timescale: CMTimeScale, flags: CMTimeFlags, epoch: CMTimeEpoch) {
+        self = .invalid
+        self.value = value
+        self.timescale = timescale
+        self.epoch = epoch
+        self.flags = flags
+    }
+
+    public var flags: CMTimeFlags {
+        get {
+            var flags: CMTimeFlags =
+                switch kind {
+                case .numeric: .valid
+                case .positiveInfinity: [.valid, .positiveInfinity]
+                case .negativeInfinity: [.valid, .negativeInfinity]
+                case .indefinite: [.valid, .indefinite]
+                case .invalid: []
+                }
+            if hasBeenRounded { flags.insert(.hasBeenRounded) }
+            return flags
+        }
+        set {
+            kind =
+                !newValue.contains(.valid)
+                ? .invalid
+                : newValue.contains(.positiveInfinity)
+                    ? .positiveInfinity
+                    : newValue.contains(.negativeInfinity) ? .negativeInfinity : newValue.contains(.indefinite) ? .indefinite : .numeric
+            hasBeenRounded = newValue.contains(.hasBeenRounded)
+        }
+    }
+
+    public var isPositiveInfinity: Bool { kind == .positiveInfinity }
+
+    public var isNegativeInfinity: Bool { kind == .negativeInfinity }
+
     /// The time nearest `seconds` that `preferredTimescale` can hold.
     public init(seconds: Double, preferredTimescale: CMTimeScale) {
         self.init(seconds: seconds, timescale: preferredTimescale)
     }
 
     /// The time in another timescale, rounded.
-    public func convertScale(_ newTimescale: CMTimeScale, method: CMTimeRoundingMethod) -> CMTime {
+    public func convertScale(_ newTimescale: Int32, method: CMTimeRoundingMethod) -> CMTime {
         converted(to: newTimescale, rounding: method.rounding)
-    }
-}
-
-extension MediaTimeRange {
-
-    public func containsTime(_ time: CMTime) -> Bool {
-        contains(time)
-    }
-
-    public func containsTimeRange(_ range: CMTimeRange) -> Bool {
-        contains(range)
     }
 }
 
@@ -81,15 +141,15 @@ public let kCMTimePositiveInfinity = CMTime.positiveInfinity
 
 public let kCMTimeNegativeInfinity = CMTime.negativeInfinity
 
-public func CMTimeMake(value: CMTimeValue, timescale: CMTimeScale) -> CMTime {
+public func CMTimeMake(value: Int64, timescale: Int32) -> CMTime {
     CMTime(value: value, timescale: timescale)
 }
 
-public func CMTimeMakeWithSeconds(_ seconds: Double, preferredTimescale: CMTimeScale) -> CMTime {
+public func CMTimeMakeWithSeconds(_ seconds: Float64, preferredTimescale: Int32) -> CMTime {
     CMTime(seconds: seconds, preferredTimescale: preferredTimescale)
 }
 
-public func CMTimeGetSeconds(_ time: CMTime) -> Double {
+public func CMTimeGetSeconds(_ time: CMTime) -> Float64 {
     time.seconds
 }
 
@@ -101,19 +161,27 @@ public func CMTimeSubtract(_ lhs: CMTime, _ rhs: CMTime) -> CMTime {
     lhs - rhs
 }
 
-/// -1, 0 or 1, as `lhs` is before, the same as, or after `rhs`.
-public func CMTimeCompare(_ lhs: CMTime, _ rhs: CMTime) -> Int32 {
-    lhs < rhs ? -1 : (lhs == rhs ? 0 : 1)
+/// -1, 0 or 1, as `time1` is before, the same as, or after `time2`.
+public func CMTimeCompare(_ time1: CMTime, _ time2: CMTime) -> Int32 {
+    time1 < time2 ? -1 : (time1 == time2 ? 0 : 1)
 }
 
-public func CMTimeConvertScale(_ time: CMTime, timescale: CMTimeScale, method: CMTimeRoundingMethod) -> CMTime {
-    time.convertScale(timescale, method: method)
+public func CMTimeConvertScale(_ time: CMTime, timescale newTimescale: Int32, method: CMTimeRoundingMethod) -> CMTime {
+    time.convertScale(newTimescale, method: method)
 }
 
-public func CMTimeRangeMake(start: CMTime, duration: CMTime) -> CMTimeRange {
-    CMTimeRange(start: start, duration: duration)
-}
+// MARK: - Tests
 
-public func CMTimeRangeContainsTime(_ range: CMTimeRange, time: CMTime) -> Bool {
-    range.contains(time)
-}
+public func CMTIME_IS_VALID(_ time: CMTime) -> Bool { time.isValid }
+
+public func CMTIME_IS_INVALID(_ time: CMTime) -> Bool { !time.isValid }
+
+public func CMTIME_IS_POSITIVEINFINITY(_ time: CMTime) -> Bool { time.isPositiveInfinity }
+
+public func CMTIME_IS_NEGATIVEINFINITY(_ time: CMTime) -> Bool { time.isNegativeInfinity }
+
+public func CMTIME_IS_INDEFINITE(_ time: CMTime) -> Bool { time.isIndefinite }
+
+public func CMTIME_IS_NUMERIC(_ time: CMTime) -> Bool { time.isNumeric }
+
+public func CMTIME_HAS_BEEN_ROUNDED(_ time: CMTime) -> Bool { time.isNumeric && time.hasBeenRounded }

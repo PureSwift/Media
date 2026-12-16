@@ -4,14 +4,9 @@
 import CoreAudioTypes
 import Foundation
 
-/// A device, stream or other object of the audio hardware.
-public typealias AudioObjectID = UInt32
-
 public typealias AudioObjectPropertyScope = UInt32
 
 public typealias AudioObjectPropertyElement = UInt32
-
-public typealias AudioDeviceID = AudioObjectID
 
 public let kAudioObjectUnknown: AudioObjectID = 0
 

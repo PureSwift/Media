@@ -37,58 +37,6 @@ func elementaryStreamDescriptor(audioSpecificConfig: [UInt8], averageBitRate: UI
     return descriptor(0x03, [0, 0, 0] + configuration + synchronization)
 }
 
-/// The AudioSpecificConfig in a descriptor, or in an `esds` box's body or
-/// the whole box; nil if there's none.
-func audioSpecificConfig(inCookie cookie: [UInt8]) -> [UInt8]? {
-    var reader = DescriptorReader(bytes: cookie[...])
-    // A whole box: its size, type, version and flags first.
-    if cookie.count > 12, Array(cookie[4..<8]) == Array("esds".utf8) {
-        reader = DescriptorReader(bytes: cookie[12...])
-    } else if cookie.first == 0, cookie.count > 4 {
-        // A box's body, with its version and flags.
-        reader = DescriptorReader(bytes: cookie[4...])
-    }
-    guard let stream = reader.descriptor(), stream.tag == 0x03, stream.body.count >= 3 else { return nil }
-    var body = stream.body.dropFirst(3)
-    let flags = stream.body[stream.body.startIndex + 2]
-    if flags & 0x80 != 0 { body = body.dropFirst(2) }
-    if flags & 0x40 != 0, let length = body.first { body = body.dropFirst(1 + Int(length)) }
-    if flags & 0x20 != 0 { body = body.dropFirst(2) }
-    var inner = DescriptorReader(bytes: body)
-    while let configuration = inner.descriptor() {
-        guard configuration.tag == 0x04, configuration.body.count >= 13 else { continue }
-        var specific = DescriptorReader(bytes: configuration.body.dropFirst(13))
-        while let info = specific.descriptor() {
-            guard info.tag == 0x05 else { continue }
-            return info.body.isEmpty ? nil : Array(info.body)
-        }
-    }
-    return nil
-}
-
-/// MPEG-4 descriptors, one after another: a tag, a length of seven bits
-/// a byte, and as many bytes.
-private struct DescriptorReader {
-
-    var bytes: ArraySlice<UInt8>
-
-    mutating func descriptor() -> (tag: UInt8, body: ArraySlice<UInt8>)? {
-        guard let tag = bytes.first else { return nil }
-        bytes = bytes.dropFirst()
-        var length = 0
-        for _ in 0..<4 {
-            guard let byte = bytes.first else { return nil }
-            bytes = bytes.dropFirst()
-            length = length << 7 | Int(byte & 0x7F)
-            if byte & 0x80 == 0 { break }
-        }
-        guard bytes.count >= length else { return nil }
-        let body = bytes.prefix(length)
-        bytes = bytes.dropFirst(length)
-        return (tag, body)
-    }
-}
-
 /// Bits, most significant first.
 private struct BitWriter {
 
