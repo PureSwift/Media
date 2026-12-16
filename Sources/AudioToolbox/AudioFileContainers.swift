@@ -203,7 +203,7 @@ final class AudioFileStorage {
     func read(at offset: Int64, count: Int) -> [UInt8] {
         guard count > 0, offset >= 0 else { return [] }
         if callbacks != nil {
-            let available = Int(Swift.min(Int64(count), Swift.max(0, size - offset)))
+            let available = Int(Swift.min(Int64(count), Swift.max(size, offset) - offset))
             var bytes = [UInt8](repeating: 0, count: available)
             let read = bytes.withUnsafeMutableBytes { $0.baseAddress.map { self.read(at: offset, into: $0, count: available) } ?? 0 }
             return Array(bytes.prefix(read))
@@ -252,21 +252,26 @@ final class AudioFileStorage {
     }
 
     /// Moves `count` bytes, which may overlap where they go.
-    func move(from start: Int64, to end: Int64, count: Int64) {
+    func move(from start: Int64, to end: Int64, count: Int64) -> Bool {
         let step: Int64 = 1 << 20
         var moved: Int64 = 0
         while moved < count {
             let length = Swift.min(step, count - moved)
             // Up from their end, and down from their start.
             let at = end > start ? count - moved - length : moved
-            write(read(at: start + at, count: Int(length)), at: end + at)
+            let bytes = read(at: start + at, count: Int(length))
+            guard bytes.count == length, write(bytes, at: end + at) else { return false }
             moved += length
         }
+        return true
     }
 
-    func truncate(to size: Int64) {
-        if let callbacks { _ = callbacks.setSize?(callbacks.clientData, size) }
-        if descriptor >= 0 { _ = ftruncate(descriptor, off_t(size)) }
+    func truncate(to size: Int64) -> Bool {
+        if let callbacks {
+            guard let resize = callbacks.setSize else { return self.size == size }
+            return resize(callbacks.clientData, size) == 0
+        }
+        return descriptor >= 0 && ftruncate(descriptor, off_t(size)) == 0
     }
 }
 
