@@ -95,6 +95,7 @@ class ComponentInstance: @unchecked Sendable {
 final class PlugInInstance: ComponentInstance, @unchecked Sendable {
 
     private let interface: UnsafeMutablePointer<AudioComponentPlugInInterface>
+    var hasExternalMethodContext: Bool { interface.pointee.methodContext != nil }
     private let methods: [Int16: AudioComponentMethod]
 
     /// What C functions are given in place of Swift ones, which they call
