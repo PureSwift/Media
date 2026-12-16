@@ -54,8 +54,11 @@ construct MIDI 1 SysEx and clock messages.
 
 On Linux, the separate `CoreMIDI` product maps numeric handles and packet
 lists onto these Swift clients and ports. Use `MusicSequenceSetMIDIEndpoint`
-to play a sequence through a virtual destination. MIDI 2 event lists can
-be constructed, but routing currently supports MIDI 1 messages only.
+to play a sequence through a virtual destination. Use
+`MIDIUniversalPacket` with `makeEventSource`, `makeEventDestination` and
+`makeEventInputPort` for virtual Universal MIDI Packet routing. Choose a
+matching `.midi1` or `.midi2` protocol on the endpoints. ALSA ports use
+the MIDI 1 byte API.
 
 ## MediaCore
 
