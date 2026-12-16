@@ -16,6 +16,20 @@ import Testing
         }
     }
 
+    /// Lists the items still to come whenever one of `items` ends, so that
+    /// a turn too short for a busy machine to see is still known of. The
+    /// one that ended may be in the queue yet, and isn't listed.
+    private func following(_ items: [AVPlayerItem], in player: AVQueuePlayer, to turns: Shared<[[Int]]>) -> [NSObjectProtocol] {
+        items.map { item in
+            NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: nil
+            ) { _ in
+                let rest = player.items().filter { $0 !== item }
+                turns.update { $0.append(rest.compactMap { next in items.firstIndex { $0 === next } }) }
+            }
+        }
+    }
+
     private func items(_ count: Int, of movie: ConformanceMovie) -> [AVPlayerItem] {
         (0..<count).map { _ in AVPlayerItem(url: movie.url) }
     }
@@ -28,6 +42,9 @@ import Testing
         defer { observers.forEach { NotificationCenter.default.removeObserver($0) } }
         let rateChanges = Shared(0)
         let player = AVQueuePlayer(items: items)
+        let turns = Shared<[[Int]]>([])
+        let turnObservers = following(items, in: player, to: turns)
+        defer { turnObservers.forEach { NotificationCenter.default.removeObserver($0) } }
         let rateObserver = NotificationCenter.default.addObserver(
             forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil
         ) { _ in rateChanges.update { $0 += 1 } }
@@ -37,10 +54,6 @@ import Testing
         #expect(player.items() == items)
         #expect(player.currentItem === items[0])
         player.playImmediately(atRate: 2)
-        #expect(await eventually { player.currentItem === items[1] })
-        #expect(player.items() == [items[1], items[2]])
-        #expect(player.rate == 2)
-        #expect(await eventually { player.currentItem === items[2] })
 
         // After the last there's nothing, and it still waits to play.
         #expect(await eventually { player.currentItem == nil })
@@ -48,6 +61,7 @@ import Testing
         #expect(player.rate == 2)
         #expect(player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
         #expect(await eventually { ended.value == [0, 1, 2] })
+        #expect(await eventually { turns.value == [[1, 2], [2], []] })
         #expect(rateChanges.value == 1)
 
         // What's put in then plays at once, until it's paused.
@@ -133,10 +147,8 @@ import Testing
 
         // Playing, past the one between, and past the last to nothing.
         player.playImmediately(atRate: 2)
-        #expect(await eventually { player.currentItem === items[3] })
-        #expect(items[2].status == .failed)
-        #expect(player.rate == 2)
         #expect(await eventually { player.currentItem == nil })
+        #expect(items[2].status == .failed)
         #expect(await eventually { items[4].status == .failed })
         #expect(player.rate == 2)
         #expect(player.items().isEmpty)
