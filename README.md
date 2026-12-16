@@ -17,9 +17,9 @@ any platform Swift does.
 
 ## MIDI
 
-Use the Swift `MIDI` product for process-local routing without a device.
-Channels are numbered 0 through 15. A timestamp is carried with the bytes.
-Delivery runs immediately on the sender's thread.
+Use the Swift `MIDI` product for virtual endpoints and Linux ALSA
+sequencer devices. Channels are numbered 0 through 15. Virtual endpoints
+deliver on the sender's thread. ALSA input runs on the receive thread.
 
 ```swift
 import MIDI
@@ -38,7 +38,19 @@ For the other direction, call `makeInputPort(name:receive:)`, connect the
 input to a source with `connect(to:)`, then call `publish(_:)` on the source.
 Keep the client and ports alive while using them. Closing a client closes
 its ports and endpoints. Discovery through `MIDIClient.sources` and
-`MIDIClient.destinations` does not keep endpoints alive.
+`MIDIClient.destinations` does not keep virtual endpoints alive.
+
+On Linux, these same lists include ALSA ports. `MIDIClient.devices` groups
+them by sequencer client, and `MIDIClient.deviceChanges()` streams discovery
+snapshots after hotplug. Save `persistentIdentifier` when a
+device has a Linux hardware path. For software ports use device and port names
+as selection hints. ALSA assigns session-local client numbers and can reuse them. ALSA support
+requires libasound and access to `/dev/snd/seq`.
+
+For scheduled ALSA output, set `timeStamp` to a deadline based on
+`MIDIClient.hostTime` in nanoseconds. A destination's `flush()` cancels its
+queued output. `MIDIMessage.systemExclusive` and `MIDIMessage.timingClock`
+construct MIDI 1 SysEx and clock messages.
 
 On Linux, the separate `CoreMIDI` product maps numeric handles and packet
 lists onto these Swift clients and ports. Use `MusicSequenceSetMIDIEndpoint`
