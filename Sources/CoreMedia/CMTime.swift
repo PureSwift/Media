@@ -62,15 +62,15 @@ public enum CMTimeRoundingMethod: UInt32, Hashable, Sendable {
 
     public static let `default` = CMTimeRoundingMethod.roundHalfAwayFromZero
 
-    /// QuickTime's rounds toward zero, but never a time that isn't zero
-    /// to zero, which this doesn't keep.
-    fileprivate var rounding: MediaTime.Rounding {
+    /// QuickTime's depends on the timescales.
+    fileprivate var rounding: MediaTime.Rounding? {
         switch self {
         case .roundHalfAwayFromZero: .halfAwayFromZero
-        case .roundTowardZero, .quickTime: .towardZero
+        case .roundTowardZero: .towardZero
         case .roundAwayFromZero: .awayFromZero
         case .roundTowardPositiveInfinity: .towardPositiveInfinity
         case .roundTowardNegativeInfinity: .towardNegativeInfinity
+        case .quickTime: nil
         }
     }
 }
@@ -118,14 +118,42 @@ extension MediaTime {
 
     public var isNegativeInfinity: Bool { kind == .negativeInfinity }
 
-    /// The time nearest `seconds` that `preferredTimescale` can hold.
+    /// The time in units of `1 / preferredTimescale`, or in half as many
+    /// until it fits, with what's left over dropped as Apple's does. Use
+    /// `init(seconds:timescale:)` for the nearest.
     public init(seconds: Double, preferredTimescale: CMTimeScale) {
-        self.init(seconds: seconds, timescale: preferredTimescale)
+        guard preferredTimescale > 0 else {
+            self = .invalid
+            return
+        }
+        guard !seconds.isNaN else {
+            self.init(value: 0, timescale: preferredTimescale, flags: [.valid, .hasBeenRounded], epoch: 0)
+            return
+        }
+        var timescale = preferredTimescale
+        while timescale > 0 {
+            let whole = (seconds * Double(timescale)).rounded(.towardZero)
+            if whole.magnitude <= 0x1p63 {
+                // 2 to the 63rd itself, the only one out of bounds, is
+                // the largest value.
+                let value = whole.magnitude == 0x1p63 ? (whole < 0 ? -Int64.max : .max) : Int64(whole)
+                self.init(value: value, timescale: timescale)
+                hasBeenRounded = self.seconds != seconds
+                return
+            }
+            timescale /= 2
+        }
+        self = seconds < 0 ? .negativeInfinity : .positiveInfinity
     }
 
     /// The time in another timescale, rounded.
     public func convertScale(_ newTimescale: Int32, method: CMTimeRoundingMethod) -> CMTime {
-        converted(to: newTimescale, rounding: method.rounding)
+        if let rounding = method.rounding { return converted(to: newTimescale, rounding: rounding) }
+        // QuickTime's rounds away from zero to a finer timescale, and toward
+        // it to a coarser one, but no time before zero to zero.
+        var time = converted(to: newTimescale, rounding: newTimescale > timescale ? .awayFromZero : .towardZero)
+        if time.isNumeric, time.value == 0, value < 0 { time.value = -1 }
+        return time
     }
 }
 
@@ -163,7 +191,7 @@ public func CMTimeSubtract(_ lhs: CMTime, _ rhs: CMTime) -> CMTime {
 
 /// -1, 0 or 1, as `time1` is before, the same as, or after `time2`.
 public func CMTimeCompare(_ time1: CMTime, _ time2: CMTime) -> Int32 {
-    time1 < time2 ? -1 : (time1 == time2 ? 0 : 1)
+    Int32(CMTime.compare(time1, time2))
 }
 
 public func CMTimeConvertScale(_ time: CMTime, timescale newTimescale: Int32, method: CMTimeRoundingMethod) -> CMTime {
