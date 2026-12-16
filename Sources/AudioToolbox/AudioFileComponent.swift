@@ -412,3 +412,88 @@ public func AudioFileComponentWritePackets(
     guard let (function, this) = plugIn(inComponent)?.method(kAudioFileWritePacketsSelect, as: Function.self) else { return unimpErr }
     return function(this, inUseCache ? 1 : 0, inNumBytes, inPacketDescriptions, inStartingPacket, ioNumPackets, inBuffer)
 }
+
+// MARK: - Legacy file references
+
+/// FSRef storage belongs to the calling Carbon runtime. File components
+/// receive it unchanged without requiring Carbon types in this module.
+@discardableResult
+public func AudioFileComponentCreate(
+    _ component: AudioFileComponent, _ parent: UnsafeRawPointer, _ name: CFString,
+    _ format: UnsafePointer<AudioStreamBasicDescription>, _ flags: UInt32, _ result: UnsafeMutableRawPointer
+) -> OSStatus {
+    typealias Function = @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeRawPointer,
+                                         UnsafeRawPointer, UInt32, UnsafeMutableRawPointer) -> OSStatus
+    guard let (function, context) = plugIn(component)?.method(kAudioFileCreateSelect, as: Function.self) else { return unimpErr }
+    return withExtendedLifetime(name) {
+        function(context, parent, Unmanaged.passUnretained(name).toOpaque(), format, flags, result)
+    }
+}
+
+@discardableResult
+public func AudioFileComponentInitialize(
+    _ component: AudioFileComponent, _ file: UnsafeRawPointer,
+    _ format: UnsafePointer<AudioStreamBasicDescription>, _ flags: UInt32
+) -> OSStatus {
+    typealias Function = @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeRawPointer, UInt32) -> OSStatus
+    guard let (function, context) = plugIn(component)?.method(kAudioFileInitializeSelect, as: Function.self) else { return unimpErr }
+    return function(context, file, format, flags)
+}
+
+@discardableResult
+public func AudioFileComponentOpenFile(
+    _ component: AudioFileComponent, _ file: UnsafeRawPointer, _ permissions: Int8, _ reference: Int16
+) -> OSStatus {
+    typealias Function = @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, Int8, Int16) -> OSStatus
+    guard let (function, context) = plugIn(component)?.method(kAudioFileOpenSelect, as: Function.self) else { return unimpErr }
+    return function(context, file, permissions, reference)
+}
+
+@discardableResult
+public func AudioFileComponentFileIsThisFormat(
+    _ component: AudioFileComponent, _ reference: Int16, _ result: UnsafeMutablePointer<UInt32>
+) -> OSStatus {
+    typealias Function = @convention(c) (UnsafeMutableRawPointer, Int16, UnsafeMutablePointer<UInt32>) -> OSStatus
+    guard let (function, context) = plugIn(component)?.method(kAudioFileFileIsThisFormatSelect, as: Function.self) else {
+        return unimpErr
+    }
+    return function(context, reference, result)
+}
+
+/// Format probes borrow the supplied callbacks only for the synchronous query.
+@discardableResult
+public func AudioFileComponentDataIsThisFormat(
+    _ component: AudioFileComponent, _ client: UnsafeMutableRawPointer?,
+    _ read: AudioFile_ReadProc?, _ write: AudioFile_WriteProc?,
+    _ size: AudioFile_GetSizeProc?, _ resize: AudioFile_SetSizeProc?,
+    _ result: UnsafeMutablePointer<UInt32>
+) -> OSStatus {
+    typealias Function = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer?, FileCallbacks.Read?,
+        FileCallbacks.Write?, FileCallbacks.GetSize?, FileCallbacks.SetSize?, UnsafeMutablePointer<UInt32>) -> OSStatus
+    guard let (function, context) = plugIn(component)?.method(kAudioFileDataIsThisFormatSelect, as: Function.self) else {
+        return unimpErr
+    }
+    if read == nil && write == nil && size == nil && resize == nil {
+        return function(context, client, nil, nil, nil, nil, result)
+    }
+    guard let client else { return kAudio_ParamError }
+    let callbacks = FileCallbacks(client, read ?? { _, _, _, _, _ in unimpErr },
+        write ?? { _, _, _, _, _ in unimpErr }, size ?? { _ in 0 }, resize ?? { _, _ in unimpErr })
+    return withExtendedLifetime(callbacks) {
+        function(context, Unmanaged.passUnretained(callbacks).toOpaque(),
+                 read == nil ? nil : FileCallbacks.readFunction, write == nil ? nil : FileCallbacks.writeFunction,
+                 size == nil ? nil : FileCallbacks.getSizeFunction, resize == nil ? nil : FileCallbacks.setSizeFunction, result)
+    }
+}
+
+/// Foreign file components use their own CF objects, FSRefs and callbacks.
+/// The host calls this method with the matching AudioFileComponent C signature
+/// while it owns the instance. The method and context expire on disposal.
+@_spi(CAudioComponent)
+public func AudioFileComponentMethod(
+    _ component: AudioFileComponent, _ selector: Int16
+) -> (AudioComponentMethod, UnsafeMutableRawPointer)? {
+    guard (kAudioFileCreateSelect...kAudioFileGetUserDataAtOffsetSelect).contains(Int(selector)),
+          let instance = plugIn(component), instance.hasExternalMethodContext else { return nil }
+    return instance.method(Int(selector), as: AudioComponentMethod.self)
+}
