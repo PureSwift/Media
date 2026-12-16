@@ -4,7 +4,8 @@
 ///
 /// Times are exact: `1/2` equals `2/4`, adding times of different scales
 /// keeps them exact when it can, and a conversion to another scale rounds
-/// only as asked. Besides numbers, a time can be positive or negative
+/// only as asked. They add up, compare and round as Apple's `CMTime` does.
+/// Besides numbers, a time can be positive or negative
 /// infinity, indefinite (a live stream's duration), or invalid (nothing
 /// known).
 public struct MediaTime: Sendable {
@@ -121,7 +122,7 @@ extension MediaTime {
     /// scale an infinity.
     public func converted(to timescale: Int32, rounding: Rounding = .halfAwayFromZero) -> MediaTime {
         guard isNumeric else { return self }
-        guard timescale > 0 else { return .invalid }
+        guard timescale > 0, self.timescale > 0 else { return .invalid }
         guard timescale != self.timescale else { return self }
         guard let (scaled, exact) = MediaTime.scale(value, by: Int64(timescale), over: Int64(self.timescale), rounding: rounding) else {
             return value < 0 ? .negativeInfinity : .positiveInfinity
@@ -170,45 +171,76 @@ extension MediaTime {
 
 extension MediaTime {
 
-    /// The scale two times are added in: the smallest that holds both
-    /// exactly, or the finer of the two when that doesn't fit, which rounds.
-    private static func commonTimescale(_ a: Int32, _ b: Int32) -> (timescale: Int32, exact: Bool) {
-        guard a != b else { return (a, true) }
-        let lcm = Int64(a) / Int64(gcd(Int64(a), Int64(b))) * Int64(b)
-        if lcm <= Int64(Int32.max) { return (Int32(lcm), true) }
-        return (max(a, b), false)
-    }
-
     package static func gcd(_ a: Int64, _ b: Int64) -> Int64 {
         var (a, b) = (a.magnitude, b.magnitude)
         while b != 0 { (a, b) = (b, a % b) }
         return Int64(a)
     }
 
-    /// The sum. Infinities and indefinite times absorb numbers; opposite
-    /// infinities, and anything with an invalid time, make an invalid time.
-    /// A sum too large for its scale is an infinity.
+    /// The sum. Infinities absorb numbers and indefinite times, and
+    /// indefinite times numbers; opposite infinities, and anything with an
+    /// invalid time, make an invalid time. It's in the smallest scale that
+    /// holds both exactly, or else in billionths of a second, or in half as
+    /// many units until it fits. One too large for any is an infinity.
     public static func + (lhs: MediaTime, rhs: MediaTime) -> MediaTime {
-        switch (lhs.kind, rhs.kind) {
-        case (.invalid, _), (_, .invalid): return .invalid
-        case (.positiveInfinity, .negativeInfinity), (.negativeInfinity, .positiveInfinity): return .invalid
-        case (.indefinite, _), (_, .indefinite): return .indefinite
-        case (.positiveInfinity, _), (_, .positiveInfinity): return .positiveInfinity
-        case (.negativeInfinity, _), (_, .negativeInfinity): return .negativeInfinity
-        case (.numeric, .numeric): break
+        if let special = specialSum(lhs, rhs) { return special }
+        return numericSum(lhs, rhs, negating: false)
+    }
+
+    /// The sum if either isn't a number; nil if both are.
+    private static func specialSum(_ a: MediaTime, _ b: MediaTime) -> MediaTime? {
+        switch (a.kind, b.kind) {
+        case (.numeric, .numeric): nil
+        case (.invalid, _), (_, .invalid): .invalid
+        case (.positiveInfinity, .negativeInfinity), (.negativeInfinity, .positiveInfinity): .invalid
+        case (.positiveInfinity, _), (_, .positiveInfinity): .positiveInfinity
+        case (.negativeInfinity, _), (_, .negativeInfinity): .negativeInfinity
+        case (.indefinite, _), (_, .indefinite): .indefinite
         }
-        // Numbers of two epochs can't be added; a length has none.
-        guard lhs.epoch == rhs.epoch || lhs.epoch == 0 || rhs.epoch == 0 else { return .invalid }
-        let (timescale, exact) = commonTimescale(lhs.timescale, rhs.timescale)
-        let a = lhs.converted(to: timescale), b = rhs.converted(to: timescale)
-        guard a.isNumeric else { return a }
-        guard b.isNumeric else { return b }
-        let (sum, overflow) = a.value.addingReportingOverflow(b.value)
-        guard !overflow else { return a.value < 0 ? .negativeInfinity : .positiveInfinity }
-        var time = MediaTime(value: sum, timescale: timescale)
-        time.hasBeenRounded = !exact || a.hasBeenRounded || b.hasBeenRounded
-        time.epoch = lhs.epoch == 0 ? rhs.epoch : lhs.epoch
-        return time
+    }
+
+    /// The sum of two numbers, or their difference.
+    private static func numericSum(_ a: MediaTime, _ b: MediaTime, negating: Bool) -> MediaTime {
+        // Numbers of two epochs can't be added. One that has none is a
+        // length, and so is what two of the same epoch make.
+        guard a.epoch == b.epoch || a.epoch == 0 || b.epoch == 0 else { return .invalid }
+        let epoch = a.epoch == b.epoch ? 0 : a.epoch == 0 ? b.epoch : a.epoch
+        let rounded = a.hasBeenRounded || b.hasBeenRounded
+
+        // What's added to nothing keeps its scale, as does what nothing is
+        // taken from.
+        if a.value == 0, !(negating && (b.value == 0 || b.value == .min)) {
+            var sum = b
+            if negating { sum.value = -b.value }
+            sum.epoch = epoch
+            sum.hasBeenRounded = rounded
+            return sum
+        }
+        if b.value == 0 {
+            var sum = a
+            sum.epoch = epoch
+            sum.hasBeenRounded = rounded
+            return sum
+        }
+
+        guard a.timescale > 0, b.timescale > 0 else { return .invalid }
+        let multiple = Int64(a.timescale) / gcd(Int64(a.timescale), Int64(b.timescale)) * Int64(b.timescale)
+        var timescale = multiple <= Int64(Int32.max) ? Int32(multiple) : 1_000_000_000
+        while timescale > 0 {
+            let x = a.converted(to: timescale), y = b.converted(to: timescale)
+            if x.isNumeric, y.isNumeric {
+                let (value, overflow) = negating ? x.value.subtractingReportingOverflow(y.value) : x.value.addingReportingOverflow(y.value)
+                if !overflow {
+                    var sum = MediaTime(value: value, timescale: timescale)
+                    sum.epoch = epoch
+                    sum.hasBeenRounded = x.hasBeenRounded || y.hasBeenRounded
+                    return sum
+                }
+            }
+            timescale /= 2
+        }
+        let seconds = negating ? a.seconds - b.seconds : a.seconds + b.seconds
+        return seconds < 0 ? .negativeInfinity : .positiveInfinity
     }
 
     public static prefix func - (time: MediaTime) -> MediaTime {
@@ -225,10 +257,8 @@ extension MediaTime {
     }
 
     public static func - (lhs: MediaTime, rhs: MediaTime) -> MediaTime {
-        // Between two times of one epoch is a length, which has none.
-        var difference = lhs + -rhs
-        if lhs.isNumeric, rhs.isNumeric, lhs.epoch == rhs.epoch { difference.epoch = 0 }
-        return difference
+        if let special = specialSum(lhs, rhs.isNumeric ? rhs : -rhs) { return special }
+        return numericSum(lhs, rhs, negating: true)
     }
 
     public static func += (lhs: inout MediaTime, rhs: MediaTime) {
@@ -262,8 +292,8 @@ extension MediaTime {
 extension MediaTime: Comparable, Hashable {
 
     /// Times compare by what they mean, whatever their scales: negative
-    /// infinity, then numbers, by their epochs first, positive infinity, indefinite and invalid
-    /// times, which equal each other.
+    /// infinity, then numbers, by their epochs first, indefinite times,
+    /// positive infinity and invalid times, which equal each other.
     public static func < (lhs: MediaTime, rhs: MediaTime) -> Bool {
         compare(lhs, rhs) < 0
     }
@@ -273,13 +303,13 @@ extension MediaTime: Comparable, Hashable {
     }
 
     /// -1, 0 or 1.
-    static func compare(_ lhs: MediaTime, _ rhs: MediaTime) -> Int {
+    package static func compare(_ lhs: MediaTime, _ rhs: MediaTime) -> Int {
         func rank(_ kind: Kind) -> Int {
             switch kind {
             case .negativeInfinity: 0
             case .numeric: 1
-            case .positiveInfinity: 2
-            case .indefinite: 3
+            case .indefinite: 2
+            case .positiveInfinity: 3
             case .invalid: 4
             }
         }
@@ -299,7 +329,7 @@ extension MediaTime: Comparable, Hashable {
         hasher.combine(kind)
         guard isNumeric else { return }
         hasher.combine(epoch)
-        let divisor = MediaTime.gcd(value, Int64(timescale))
+        let divisor = max(MediaTime.gcd(value, Int64(timescale)), 1)
         hasher.combine(value / divisor)
         hasher.combine(Int64(timescale) / divisor)
     }
