@@ -148,7 +148,7 @@ final class PlugInInstance: ComponentInstance, @unchecked Sendable {
     /// takes first.
     func method<T>(_ selector: Int, as type: T.Type) -> (T, UnsafeMutableRawPointer)? {
         guard let method = methods[Int16(selector)] else { return nil }
-        return (unsafeBitCast(method, to: type), UnsafeMutableRawPointer(interface))
+        return (unsafeBitCast(method, to: type), interface.pointee.methodContext ?? UnsafeMutableRawPointer(interface))
     }
 
     override func canDo(_ selector: Int16) -> Bool { methods[selector] != nil }

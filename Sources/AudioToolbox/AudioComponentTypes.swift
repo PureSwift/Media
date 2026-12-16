@@ -40,6 +40,10 @@ public struct AudioComponentPlugInInterface: @unchecked Sendable {
 
     public var Lookup: @Sendable (Int16) -> AudioComponentMethod?
 
+    // A C factory returns a table of thin functions followed by private
+    // storage. Its methods must receive that table, not the Swift adapter.
+    @_spi(CAudioComponent) public var methodContext: UnsafeMutableRawPointer?
+
     public var reserved: UnsafeMutableRawPointer?
 
     public init(

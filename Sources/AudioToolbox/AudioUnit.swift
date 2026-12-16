@@ -129,7 +129,11 @@ final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
     private var isInitialized = false
     private var isRunning = false
     private var lastRenderError: OSStatus = noErr
-    private var volume: AudioUnitParameterValue = 1
+    private var gain = DeviceGain()
+    private var volume: Float {
+        get { gain.value }
+        set { gain = DeviceGain(value: newValue) }
+    }
     private var listeners: [Listener] = []
     private var notifies: [Notify] = []
 
@@ -189,6 +193,7 @@ final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
 
     override func uninitialize() -> OSStatus {
         lock.withLock {
+            gain.reset()
             isInitialized = false
             if let converter { AudioConverterDispose(converter) }
             converter = nil
@@ -344,6 +349,7 @@ final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
 
     override func reset(_ scope: AudioUnitScope, _ element: AudioUnitElement) -> OSStatus {
         lock.withLock {
+            gain.reset()
             if let converter { AudioConverterReset(converter) }
         }
         return noErr
@@ -410,9 +416,14 @@ final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
             time.mFlags = [.sampleTimeValid, .hostTimeValid, .rateScalarValid]
             var flags = AudioUnitRenderActionFlags()
             let status = render(&flags, &time, bus: 0, frames: UInt32(slice), list.unsafeMutablePointer)
-            let gain = lock.withLock { min(max(volume, 0), 1) }
-            for index in (done * channels)..<((done + slice) * channels) {
-                out[index] = status == noErr ? out[index] * gain : 0
+            lock.withLock {
+                for frame in done..<(done + slice) {
+                    let scale = min(max(gain.next(), 0), 1)
+                    for channel in 0..<channels {
+                        let index = frame * channels + channel
+                        out[index] = status == noErr ? out[index] * scale : 0
+                    }
+                }
             }
             deviceTime += Double(slice)
             done += slice
@@ -513,7 +524,7 @@ final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
             info.maxValue = 1
             info.defaultValue = 1
             info.unit = .linearGain
-            info.flags = [.flag_HasCFNameString, .flag_IsReadable, .flag_IsWritable]
+            info.flags = [.flag_HasCFNameString, .flag_IsReadable, .flag_IsWritable, .flag_CanRamp]
             return (noErr, AudioQueue.bytes(info), false)
         case kAudioUnitProperty_SupportedNumChannels where scope == kAudioUnitScope_Global:
             // Any number of channels in, and any out.
@@ -675,17 +686,18 @@ final class AudioUnitInstance: ComponentInstance, @unchecked Sendable {
                                _ value: AudioUnitParameterValue, offset: UInt32) -> OSStatus {
         lock.withLock {
             guard hasVolume, id == kHALOutputParam_Volume, scope == kAudioUnitScope_Global else { return kAudioUnitErr_InvalidParameter }
-            volume = value
+            if offset == 0 { volume = value }
+            else { gain.enqueue(offset: Int64(offset), duration: 0, start: value, end: value) }
             return noErr
         }
     }
 
-    /// Sets what each event comes to; as with Apple's, one for a parameter
-    /// there isn't is nothing.
     override func schedule(_ events: UnsafeBufferPointer<AudioUnitParameterEvent>) -> OSStatus {
-        for event in events {
-            let value = event.eventType == .parameterEvent_Ramped ? event.eventValues.ramp.endValue : event.eventValues.immediate.value
-            _ = setParameter(event.parameter, event.scope, event.element, value, offset: 0)
+        guard hasVolume else { return noErr }
+        lock.withLock {
+            for event in events where event.scope == kAudioUnitScope_Global && event.parameter == kHALOutputParam_Volume {
+                gain.schedule(event)
+            }
         }
         return noErr
     }
