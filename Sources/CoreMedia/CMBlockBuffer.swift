@@ -72,6 +72,8 @@ public final class CMBlockBuffer: @unchecked Sendable {
 
     private(set) var pieces: [Piece]
 
+    let attachmentTable = AttachmentTable()
+
     init(pieces: [Piece]) {
         self.pieces = pieces
     }
@@ -210,7 +212,12 @@ private func block(
         // Given memory is the system allocator's, which frees it, unless
         // it's kCFAllocatorNull's, which doesn't.
         return CMBlockBuffer.Block(memory: memoryBlock, capacity: blockLength, allocate: nil) { memory, _ in
-            if blockAllocator !== kCFAllocatorNull { free(memory) }
+            CFAllocatorDeallocate(blockAllocator, memory)
+        }
+    }
+    if let blockAllocator, blockAllocator !== kCFAllocatorNull {
+        return CMBlockBuffer.Block(memory: nil, capacity: blockLength, allocate: blockAllocator.allocate) { memory, _ in
+            blockAllocator.deallocate(memory)
         }
     }
     return CMBlockBuffer.Block(memory: nil, capacity: blockLength, allocate: nil) { memory, _ in memory.deallocate() }
@@ -457,6 +464,10 @@ public func CMBlockBufferAccessDataBytes(
     return kCMBlockBufferNoErr
 }
 
+public func CMBlockBufferGetTypeID() -> CFTypeID {
+    CFTypeID(bitPattern: ObjectIdentifier(CMBlockBuffer.self).hashValue)
+}
+
 public func CMBlockBufferGetDataLength(_ theBuffer: CMBlockBuffer) -> Int {
     theBuffer.byteCount
 }
@@ -483,22 +494,42 @@ public protocol CMBlockBufferProtocol {
     /// The buffer whose bytes these are.
     var owner: CMBlockBuffer { get }
 
+    /// Where in the owner these start.
+    var startIndex: Int { get }
+
+    var endIndex: Int { get }
+}
+
+extension CMBlockBufferProtocol {
+
     /// Which of the owner's bytes these are.
-    var _byteRange: Range<Int> { get }
+    var byteRange: Range<Int> { startIndex..<endIndex }
 }
 
 extension CMBlockBuffer: CMBlockBufferProtocol {
 
     public var owner: CMBlockBuffer { self }
 
-    public var _byteRange: Range<Int> { 0..<byteCount }
+    public var startIndex: Int { 0 }
+
+    public var endIndex: Int { byteCount }
+
+    public static var typeID: CFTypeID { CMBlockBufferGetTypeID() }
 
     /// Some of a buffer's bytes, sharing its memory.
-    public struct Slice: CMBlockBufferProtocol, @unchecked Sendable {
+    public struct Slice: CMBlockBufferProtocol, Sendable {
 
         public let owner: CMBlockBuffer
 
-        public let _byteRange: Range<Int>
+        public let startIndex: Int
+
+        public let endIndex: Int
+
+        init(owner: CMBlockBuffer, range: Range<Int>) {
+            self.owner = owner
+            startIndex = range.lowerBound
+            endIndex = range.upperBound
+        }
     }
 
     public typealias CustomBlockAllocator = (Int) -> UnsafeMutableRawPointer?
@@ -561,6 +592,28 @@ extension CMBlockBuffer: CMBlockBufferProtocol {
         try append(buffer: buffer, allocator: allocator, flags: flags)
     }
 
+    public convenience init(
+        buffer: Swift.Slice<UnsafeMutableRawBufferPointer>, allocator: CFAllocator? = kCFAllocatorDefault, flags: Flags = []
+    ) throws {
+        try self.init(buffer: UnsafeMutableRawBufferPointer(rebasing: buffer), allocator: allocator, flags: flags)
+    }
+
+    public convenience init(
+        buffer: Swift.Slice<UnsafeMutableRawBufferPointer>, deallocator: @escaping CustomBlockDeallocator, flags: Flags = []
+    ) throws {
+        try self.init(buffer: UnsafeMutableRawBufferPointer(rebasing: buffer), deallocator: deallocator, flags: flags)
+    }
+
+    /// A buffer of `length` bytes, or the part of it in `range`, that
+    /// closures allocate and free.
+    public convenience init(
+        length: Int, allocator: @escaping CustomBlockAllocator, deallocator: @escaping CustomBlockDeallocator, range: Range<Int>? = nil,
+        flags: Flags = []
+    ) throws {
+        self.init(pieces: [])
+        try append(length: length, allocator: allocator, deallocator: deallocator, range: range, flags: flags)
+    }
+
     /// A buffer over another's bytes, sharing their memory.
     public convenience init<T: CMBlockBufferProtocol>(bufferReference: T, flags: Flags = []) throws {
         self.init(pieces: [])
@@ -594,8 +647,33 @@ extension CMBlockBuffer: CMBlockBufferProtocol {
         append([Piece(block: block, offset: 0, length: buffer.count)])
     }
 
+    public func append(
+        buffer: Swift.Slice<UnsafeMutableRawBufferPointer>, allocator: CFAllocator? = kCFAllocatorDefault, flags: Flags = []
+    ) throws {
+        try append(buffer: UnsafeMutableRawBufferPointer(rebasing: buffer), allocator: allocator, flags: flags)
+    }
+
+    public func append(
+        buffer: Swift.Slice<UnsafeMutableRawBufferPointer>, deallocator: @escaping CustomBlockDeallocator, flags: Flags = []
+    ) throws {
+        try append(buffer: UnsafeMutableRawBufferPointer(rebasing: buffer), deallocator: deallocator, flags: flags)
+    }
+
+    /// Adds `length` bytes, or the part of them in `range`, that closures
+    /// allocate, when they're first needed, and free.
+    public func append(
+        length: Int, allocator: @escaping CustomBlockAllocator, deallocator: @escaping CustomBlockDeallocator, range: Range<Int>? = nil,
+        flags: Flags = []
+    ) throws {
+        let range = range ?? 0..<length
+        guard length > 0, range.lowerBound >= 0, range.upperBound <= length, !range.isEmpty else { throw Error.badLengthParameter }
+        let block = Block(memory: nil, capacity: length, allocate: allocator, free: deallocator)
+        if flags.contains(.assureMemoryNow), !block.assure() { throw Error.blockAllocationFailed }
+        append([Piece(block: block, offset: range.lowerBound, length: range.count)])
+    }
+
     public func append<T: CMBlockBufferProtocol>(bufferReference: T, flags: Flags = []) throws {
-        let range = bufferReference._byteRange
+        let range = bufferReference.byteRange
         try check(
             CMBlockBufferAppendBufferReference(
                 self, targetBBuf: bufferReference.owner, offsetToData: range.lowerBound, dataLength: range.count, flags: flags.rawValue
@@ -636,17 +714,17 @@ extension CMBlockBuffer.Error {
 
 extension CMBlockBufferProtocol {
 
-    public var dataLength: Int { _byteRange.count }
+    public var dataLength: Int { byteRange.count }
 
     /// Whether the bytes are in one block whose memory is there.
     public var isContiguous: Bool {
-        CMBlockBufferIsRangeContiguous(owner, atOffset: _byteRange.lowerBound, length: _byteRange.count)
+        CMBlockBufferIsRangeContiguous(owner, atOffset: byteRange.lowerBound, length: byteRange.count)
     }
 
     /// The bytes, in one piece: where they are, if they're in one block,
     /// else a copy.
     public func withContiguousStorage<R>(_ body: (UnsafeRawBufferPointer) throws -> R) throws -> R {
-        let range = _byteRange
+        let range = byteRange
         if isContiguous {
             return try owner.withUnsafeMutableBytes(atOffset: range.lowerBound) {
                 try body(UnsafeRawBufferPointer(rebasing: $0[0..<range.count]))
@@ -666,21 +744,21 @@ extension CMBlockBufferProtocol {
 
     public func copyDataBytes(to destination: UnsafeMutableRawBufferPointer) throws {
         guard let base = destination.baseAddress, destination.count >= dataLength else { throw CMBlockBuffer.Error.badLengthParameter }
-        try owner.check(CMBlockBufferCopyDataBytes(owner, atOffset: _byteRange.lowerBound, dataLength: dataLength, destination: base))
+        try owner.check(CMBlockBufferCopyDataBytes(owner, atOffset: byteRange.lowerBound, dataLength: dataLength, destination: base))
     }
 
     public func replaceDataBytes(with sourceBytes: UnsafeRawBufferPointer) throws {
         guard let base = sourceBytes.baseAddress else { throw CMBlockBuffer.Error.badPointerParameter }
         let length = min(sourceBytes.count, dataLength)
         try owner.check(
-            CMBlockBufferReplaceDataBytes(with: base, blockBuffer: owner, offsetIntoDestination: _byteRange.lowerBound, dataLength: length)
+            CMBlockBufferReplaceDataBytes(with: base, blockBuffer: owner, offsetIntoDestination: byteRange.lowerBound, dataLength: length)
         )
     }
 
     public func fillDataBytes(with fillByte: UInt8) throws {
         try owner.check(
             CMBlockBufferFillDataBytes(
-                with: CChar(bitPattern: fillByte), blockBuffer: owner, offsetIntoDestination: _byteRange.lowerBound, dataLength: dataLength
+                with: CChar(bitPattern: fillByte), blockBuffer: owner, offsetIntoDestination: byteRange.lowerBound, dataLength: dataLength
             )
         )
     }
@@ -692,16 +770,28 @@ extension CMBlockBufferProtocol {
         try owner.check(
             CMBlockBufferCreateContiguous(
                 allocator: nil, sourceBuffer: owner, blockAllocator: allocator, customBlockSource: nil,
-                offsetToData: _byteRange.lowerBound, dataLength: dataLength, flags: flags.rawValue, blockBufferOut: &result
+                offsetToData: byteRange.lowerBound, dataLength: dataLength, flags: flags.rawValue, blockBufferOut: &result
             )
         )
         return result!
     }
 
+    /// The bytes in one block: the same memory, if they're in one already,
+    /// else a copy in a block that closures allocate and free.
+    public func makeContiguous(
+        allocator: @escaping CMBlockBuffer.CustomBlockAllocator, deallocator: @escaping CMBlockBuffer.CustomBlockDeallocator,
+        flags: CMBlockBuffer.Flags = []
+    ) throws -> CMBlockBuffer {
+        if isContiguous, !flags.contains(.alwaysCopyData) { return try CMBlockBuffer(bufferReference: self) }
+        let copy = try CMBlockBuffer(length: dataLength, allocator: allocator, deallocator: deallocator, flags: .assureMemoryNow)
+        try copyDataBytes(to: UnsafeMutableRawBufferPointer(start: copy.pointer(at: 0)!!.pointer, count: dataLength))
+        return copy
+    }
+
     public subscript(bounds: Range<Int>) -> CMBlockBuffer.Slice {
         precondition(bounds.lowerBound >= 0 && bounds.upperBound <= dataLength, "range out of bounds")
-        let start = _byteRange.lowerBound
-        return CMBlockBuffer.Slice(owner: owner, _byteRange: start + bounds.lowerBound..<start + bounds.upperBound)
+        let start = byteRange.lowerBound
+        return CMBlockBuffer.Slice(owner: owner, range: start + bounds.lowerBound..<start + bounds.upperBound)
     }
 
     public subscript(bounds: ClosedRange<Int>) -> CMBlockBuffer.Slice {
