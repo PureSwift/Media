@@ -11,6 +11,13 @@ public typealias AudioChannelLayoutTag = UInt32
 
 public typealias AudioChannelLabel = UInt32
 
+public typealias AudioSampleType = Float32
+
+public typealias AudioUnitSampleType = Float32
+
+/// The version of Apple's module this one matches.
+public let COREAUDIOTYPES_VERSION: Int32 = 20_211_130
+
 /// What a stream of audio is: its rate, its codec, and for linear PCM how
 /// its samples are laid out. A field that doesn't apply is 0.
 public struct AudioStreamBasicDescription: Hashable, Sendable {
@@ -111,6 +118,60 @@ public struct AudioValueRange: Hashable, Sendable {
     }
 }
 
+/// Values to translate, and where their translations go.
+public struct AudioValueTranslation {
+
+    public var mInputData: UnsafeMutableRawPointer
+
+    public var mInputDataSize: UInt32
+
+    public var mOutputData: UnsafeMutableRawPointer
+
+    public var mOutputDataSize: UInt32
+
+    public init(mInputData: UnsafeMutableRawPointer, mInputDataSize: UInt32, mOutputData: UnsafeMutableRawPointer, mOutputDataSize: UInt32) {
+        self.mInputData = mInputData
+        self.mInputDataSize = mInputDataSize
+        self.mOutputData = mOutputData
+        self.mOutputDataSize = mOutputDataSize
+    }
+}
+
+/// One of the formats a stream can be decoded as, and its channels' layout:
+/// HE-AAC is also AAC at half the rate.
+public struct AudioFormatListItem: Hashable, Sendable {
+
+    public var mASBD: AudioStreamBasicDescription
+
+    public var mChannelLayoutTag: AudioChannelLayoutTag
+
+    /// C's structure ends at a multiple of eight bytes.
+    private var padding: UInt32 = 0
+
+    public init() {
+        self.init(mASBD: AudioStreamBasicDescription(), mChannelLayoutTag: 0)
+    }
+
+    public init(mASBD: AudioStreamBasicDescription, mChannelLayoutTag: AudioChannelLayoutTag) {
+        self.mASBD = mASBD
+        self.mChannelLayoutTag = mChannelLayoutTag
+    }
+}
+
+/// MPEG-4's numbers for its audio codecs, `mFormatFlags` in AAC's
+/// descriptions.
+public enum MPEG4ObjectID: Int, Sendable {
+    case aac_Main = 1
+    case AAC_LC = 2
+    case AAC_SSR = 3
+    case AAC_LTP = 4
+    case AAC_SBR = 5
+    case aac_Scalable = 6
+    case twinVQ = 7
+    case CELP = 8
+    case HVXC = 9
+}
+
 /// The speakers a layout's channels are for, as bits.
 public struct AudioChannelBitmap: OptionSet, Hashable, Sendable {
 
@@ -126,6 +187,57 @@ public struct AudioChannelBitmap: OptionSet, Hashable, Sendable {
     public static let bit_LFEScreen = AudioChannelBitmap(rawValue: 1 << 3)
     public static let bit_LeftSurround = AudioChannelBitmap(rawValue: 1 << 4)
     public static let bit_RightSurround = AudioChannelBitmap(rawValue: 1 << 5)
+    public static let bit_LeftCenter = AudioChannelBitmap(rawValue: 1 << 6)
+    public static let bit_RightCenter = AudioChannelBitmap(rawValue: 1 << 7)
+    public static let bit_CenterSurround = AudioChannelBitmap(rawValue: 1 << 8)
+    public static let bit_LeftSurroundDirect = AudioChannelBitmap(rawValue: 1 << 9)
+    public static let bit_RightSurroundDirect = AudioChannelBitmap(rawValue: 1 << 10)
+    public static let bit_TopCenterSurround = AudioChannelBitmap(rawValue: 1 << 11)
+    public static let bit_VerticalHeightLeft = AudioChannelBitmap(rawValue: 1 << 12)
+    public static let bit_VerticalHeightCenter = AudioChannelBitmap(rawValue: 1 << 13)
+    public static let bit_VerticalHeightRight = AudioChannelBitmap(rawValue: 1 << 14)
+    public static let bit_TopBackLeft = AudioChannelBitmap(rawValue: 1 << 15)
+    public static let bit_TopBackCenter = AudioChannelBitmap(rawValue: 1 << 16)
+    public static let bit_TopBackRight = AudioChannelBitmap(rawValue: 1 << 17)
+    public static let bit_LeftTopFront = AudioChannelBitmap(rawValue: 1 << 12)
+    public static let bit_CenterTopFront = AudioChannelBitmap(rawValue: 1 << 13)
+    public static let bit_RightTopFront = AudioChannelBitmap(rawValue: 1 << 14)
+    public static let bit_LeftTopMiddle = AudioChannelBitmap(rawValue: 1 << 21)
+    public static let bit_CenterTopMiddle = AudioChannelBitmap(rawValue: 1 << 11)
+    public static let bit_RightTopMiddle = AudioChannelBitmap(rawValue: 1 << 23)
+    public static let bit_LeftTopRear = AudioChannelBitmap(rawValue: 1 << 24)
+    public static let bit_CenterTopRear = AudioChannelBitmap(rawValue: 1 << 25)
+    public static let bit_RightTopRear = AudioChannelBitmap(rawValue: 1 << 26)
+}
+
+/// How a channel's coordinates are measured: along three axes, or as angles
+/// and a distance; and whether lengths are in metres.
+public struct AudioChannelFlags: OptionSet, Hashable, Sendable {
+
+    public var rawValue: UInt32
+
+    public init(rawValue: UInt32) {
+        self.rawValue = rawValue
+    }
+
+    public static let rectangularCoordinates = AudioChannelFlags(rawValue: 1 << 0)
+
+    public static let sphericalCoordinates = AudioChannelFlags(rawValue: 1 << 1)
+
+    public static let meters = AudioChannelFlags(rawValue: 1 << 2)
+}
+
+/// Which of a channel's three coordinates is which.
+public enum AudioChannelCoordinateIndex: UInt32, Sendable {
+    case coordinates_LeftRight = 0
+    case coordinates_BackFront = 1
+    case coordinates_DownUp = 2
+
+    public static var coordinates_Azimuth: AudioChannelCoordinateIndex { .coordinates_LeftRight }
+
+    public static var coordinates_Elevation: AudioChannelCoordinateIndex { .coordinates_BackFront }
+
+    public static var coordinates_Distance: AudioChannelCoordinateIndex { .coordinates_DownUp }
 }
 
 /// One channel of a layout that describes its channels one by one.
@@ -133,15 +245,15 @@ public struct AudioChannelDescription: Hashable, Sendable {
 
     public var mChannelLabel: AudioChannelLabel
 
-    public var mChannelFlags: UInt32
+    public var mChannelFlags: AudioChannelFlags
 
     public var mCoordinates: (Float32, Float32, Float32)
 
     public init() {
-        self.init(mChannelLabel: 0, mChannelFlags: 0, mCoordinates: (0, 0, 0))
+        self.init(mChannelLabel: 0, mChannelFlags: [], mCoordinates: (0, 0, 0))
     }
 
-    public init(mChannelLabel: AudioChannelLabel, mChannelFlags: UInt32, mCoordinates: (Float32, Float32, Float32)) {
+    public init(mChannelLabel: AudioChannelLabel, mChannelFlags: AudioChannelFlags, mCoordinates: (Float32, Float32, Float32)) {
         self.mChannelLabel = mChannelLabel
         self.mChannelFlags = mChannelFlags
         self.mCoordinates = mCoordinates
@@ -203,6 +315,34 @@ public let kAudioFormatMPEGLayer3: AudioFormatID = 0x2E6D_7033  // '.mp3'
 public let kAudioFormatMPEGLayer2: AudioFormatID = 0x2E6D_7032  // '.mp2'
 public let kAudioFormatULaw: AudioFormatID = 0x756C_6177  // 'ulaw'
 public let kAudioFormatALaw: AudioFormatID = 0x616C_6177  // 'alaw'
+public let kAudioFormat60958AC3: AudioFormatID = 0x6361_6333  // 'cac3'
+public let kAudioFormatAES3: AudioFormatID = 0x6165_7333  // 'aes3'
+public let kAudioFormatAMR: AudioFormatID = 0x7361_6D72  // 'samr'
+public let kAudioFormatAMR_WB: AudioFormatID = 0x7361_7762  // 'sawb'
+public let kAudioFormatAPAC: AudioFormatID = 0x6170_6163  // 'apac'
+public let kAudioFormatAppleIMA4: AudioFormatID = 0x696D_6134  // 'ima4'
+public let kAudioFormatAudible: AudioFormatID = 0x4155_4442  // 'AUDB'
+public let kAudioFormatDVIIntelIMA: AudioFormatID = 0x6D73_0011  // "ms" and WAVE's number for it
+public let kAudioFormatMACE3: AudioFormatID = 0x4D41_4333  // 'MAC3'
+public let kAudioFormatMACE6: AudioFormatID = 0x4D41_4336  // 'MAC6'
+public let kAudioFormatMIDIStream: AudioFormatID = 0x6D69_6469  // 'midi'
+public let kAudioFormatMPEG4AAC_ELD: AudioFormatID = 0x6161_6365  // 'aace'
+public let kAudioFormatMPEG4AAC_ELD_SBR: AudioFormatID = 0x6161_6366  // 'aacf'
+public let kAudioFormatMPEG4AAC_ELD_V2: AudioFormatID = 0x6161_6367  // 'aacg'
+public let kAudioFormatMPEG4AAC_LD: AudioFormatID = 0x6161_636C  // 'aacl'
+public let kAudioFormatMPEG4AAC_Spatial: AudioFormatID = 0x6161_6373  // 'aacs'
+public let kAudioFormatMPEG4CELP: AudioFormatID = 0x6365_6C70  // 'celp'
+public let kAudioFormatMPEG4HVXC: AudioFormatID = 0x6876_7863  // 'hvxc'
+public let kAudioFormatMPEG4TwinVQ: AudioFormatID = 0x7477_7671  // 'twvq'
+public let kAudioFormatMPEGD_USAC: AudioFormatID = 0x7573_6163  // 'usac'
+public let kAudioFormatMPEGLayer1: AudioFormatID = 0x2E6D_7031  // '.mp1'
+public let kAudioFormatMicrosoftGSM: AudioFormatID = 0x6D73_0031  // "ms" and WAVE's number for it
+public let kAudioFormatParameterValueStream: AudioFormatID = 0x6170_7673  // 'apvs'
+public let kAudioFormatQDesign: AudioFormatID = 0x5144_4D43  // 'QDMC'
+public let kAudioFormatQDesign2: AudioFormatID = 0x5144_4D32  // 'QDM2'
+public let kAudioFormatQUALCOMM: AudioFormatID = 0x5163_6C70  // 'Qclp'
+public let kAudioFormatTimeCode: AudioFormatID = 0x7469_6D65  // 'time'
+public let kAudioFormatiLBC: AudioFormatID = 0x696C_6263  // 'ilbc'
 
 // MARK: - Format flags
 
@@ -222,6 +362,13 @@ public let kAudioFormatFlagsNativeEndian: AudioFormatFlags = 0
 public let kAudioFormatFlagsNativeFloatPacked: AudioFormatFlags =
     kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked
 
+/// What an app's samples are in when nothing says otherwise: packed floats.
+public let kAudioFormatFlagsCanonical: AudioFormatFlags = kAudioFormatFlagsNativeFloatPacked
+
+/// What an audio unit's are: the same, each channel in a buffer of its own.
+public let kAudioFormatFlagsAudioUnitCanonical: AudioFormatFlags =
+    kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved
+
 public let kLinearPCMFormatFlagIsFloat = kAudioFormatFlagIsFloat
 public let kLinearPCMFormatFlagIsBigEndian = kAudioFormatFlagIsBigEndian
 public let kLinearPCMFormatFlagIsSignedInteger = kAudioFormatFlagIsSignedInteger
@@ -230,6 +377,19 @@ public let kLinearPCMFormatFlagIsAlignedHigh = kAudioFormatFlagIsAlignedHigh
 public let kLinearPCMFormatFlagIsNonInterleaved = kAudioFormatFlagIsNonInterleaved
 public let kLinearPCMFormatFlagIsNonMixable = kAudioFormatFlagIsNonMixable
 public let kLinearPCMFormatFlagsAreAllClear = kAudioFormatFlagsAreAllClear
+
+/// Where a fixed-point sample's count of fraction bits is in its flags.
+public let kLinearPCMFormatFlagsSampleFractionShift: AudioFormatFlags = 7
+public let kLinearPCMFormatFlagsSampleFractionMask: AudioFormatFlags = 0x3F << kLinearPCMFormatFlagsSampleFractionShift
+
+/// How many bits the samples that Apple Lossless packed had.
+public let kAppleLosslessFormatFlag_16BitSourceData: AudioFormatFlags = 1
+public let kAppleLosslessFormatFlag_20BitSourceData: AudioFormatFlags = 2
+public let kAppleLosslessFormatFlag_24BitSourceData: AudioFormatFlags = 3
+public let kAppleLosslessFormatFlag_32BitSourceData: AudioFormatFlags = 4
+
+/// A rate that says any will do, where a format is asked for.
+public let kAudioStreamAnyRate: Float64 = 0
 
 // MARK: - Channel layouts
 
@@ -252,8 +412,8 @@ public let kAudioChannelLayoutTag_AAC_5_1 = kAudioChannelLayoutTag_MPEG_5_1_D
 public let kAudioChannelLayoutTag_AAC_7_1 = kAudioChannelLayoutTag_MPEG_7_1_B
 
 /// The channels a layout tag says it has, in its low 16 bits.
-public func AudioChannelLayoutTag_GetNumberOfChannels(_ layoutTag: AudioChannelLayoutTag) -> UInt32 {
-    layoutTag & 0xFFFF
+public func AudioChannelLayoutTag_GetNumberOfChannels(_ inLayoutTag: AudioChannelLayoutTag) -> UInt32 {
+    inLayoutTag & 0xFFFF
 }
 
 /// A codec there is on the system.
