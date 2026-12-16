@@ -16,6 +16,20 @@ public struct MIDIMessage: Equatable, Sendable {
         try self.init(bytes: [status | channel] + data, timeStamp: time)
     }
 
+    public static func systemExclusive(_ data: [UInt8], timeStamp: UInt64 = 0) throws -> Self {
+        guard data.allSatisfy({ $0 < 128 }) else { throw MIDIError.invalidData }
+        return try Self(bytes: [0xf0] + data + [0xf7], timeStamp: timeStamp)
+    }
+
+    public static func timingClock(timeStamp: UInt64 = 0) -> Self {
+        Self(bytes: [0xf8], validatedTimeStamp: timeStamp)
+    }
+
+    private init(bytes: [UInt8], validatedTimeStamp: UInt64) {
+        self.bytes = bytes
+        self.timeStamp = validatedTimeStamp
+    }
+
     public static func noteOn(_ note: UInt8, velocity: UInt8, channel: UInt8 = 0, timeStamp: UInt64 = 0) throws -> Self {
         try Self(0x90, channel, [note, velocity], timeStamp)
     }
@@ -35,4 +49,5 @@ public struct MIDIMessage: Equatable, Sendable {
 
 public enum MIDIError: Error, Equatable, Sendable {
     case invalidChannel, invalidData, invalidLength, closed, notConnected
+    case invalidEndpoint, transportUnavailable
 }
