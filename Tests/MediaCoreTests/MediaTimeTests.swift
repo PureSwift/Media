@@ -18,7 +18,7 @@ import Testing
     }
 
     @Test func specialTimesOrderAroundNumbers() {
-        let ordered: [MediaTime] = [.negativeInfinity, MediaTime(value: -5, timescale: 1), .zero, .positiveInfinity, .indefinite, .invalid]
+        let ordered: [MediaTime] = [.negativeInfinity, MediaTime(value: -5, timescale: 1), .zero, .indefinite, .positiveInfinity, .invalid]
         #expect(ordered == ordered.sorted())
         #expect(MediaTime.invalid == .invalid)
         #expect(MediaTime(value: 1, timescale: 0) == .invalid)
@@ -35,11 +35,11 @@ import Testing
         #expect(frame * 30 == MediaTime(value: 1, timescale: 1))
     }
 
-    @Test func addsInTheFinerScaleWhenTheCommonOneIsTooLarge() {
+    @Test func addsInBillionthsWhenTheCommonScaleIsTooLarge() {
         let a = MediaTime(value: 1, timescale: 1_000_000_007)
         let b = MediaTime(value: 1, timescale: 999_999_937)
         let sum = a + b
-        #expect(sum.timescale == 1_000_000_007)
+        #expect(sum.value == 2 && sum.timescale == 1_000_000_000)
         #expect(sum.hasBeenRounded)
     }
 
@@ -61,12 +61,23 @@ import Testing
         #expect(large.converted(to: 1000) == .positiveInfinity)
         #expect((-large).converted(to: 1000) == .negativeInfinity)
         #expect(MediaTime(value: .max, timescale: 1) + MediaTime(value: 1, timescale: 1) == .positiveInfinity)
+        // In a finer scale it's halved until the sum fits.
+        let halved = MediaTime(value: .max, timescale: 600) + MediaTime(value: 1, timescale: 600)
+        #expect(halved.value == 4_611_686_018_427_387_905 && halved.timescale == 300 && halved.hasBeenRounded)
+    }
+
+    @Test func addingNothingKeepsTheScale() {
+        let tenth = MediaTime(value: 1, timescale: 10), nothing = MediaTime(value: 0, timescale: 7)
+        #expect((tenth + nothing).timescale == 10)
+        #expect((nothing + tenth).timescale == 10)
+        #expect((nothing - tenth).value == -1 && (nothing - tenth).timescale == 10)
     }
 
     @Test func specialTimesAbsorbNumbers() {
         let second = MediaTime(value: 1, timescale: 1)
         #expect(MediaTime.positiveInfinity + second == .positiveInfinity)
         #expect(MediaTime.indefinite + second == .indefinite)
+        #expect(MediaTime.indefinite + .positiveInfinity == .positiveInfinity)
         #expect(MediaTime.positiveInfinity + .negativeInfinity == .invalid)
         #expect(MediaTime.invalid + second == .invalid)
         #expect(-MediaTime.positiveInfinity == .negativeInfinity)
@@ -103,13 +114,13 @@ import Testing
     @Test func intersectsAndJoins() {
         #expect(range(0, 10).intersection(range(5, 10)) == range(5, 5))
         let apart = range(0, 2).intersection(range(5, 2))
-        #expect(apart.isEmpty)
-        #expect(apart.start == MediaTime(value: 5, timescale: 10))
+        #expect(apart == .zero)
         #expect(range(0, 2).union(range(5, 2)) == range(0, 7))
     }
 
     @Test func everythingHasNoEnd() {
-        #expect(MediaTimeRange.everything.end == .positiveInfinity)
+        #expect(!MediaTimeRange.everything.end.isValid)
+        #expect(MediaTimeRange(start: .zero, duration: .positiveInfinity).end == .positiveInfinity)
         #expect(MediaTimeRange.everything.contains(MediaTime(value: -1_000_000, timescale: 1)))
         #expect(!MediaTimeRange.invalid.isValid)
         #expect(!MediaTimeRange(start: .zero, duration: MediaTime(value: -1, timescale: 1)).isValid)
