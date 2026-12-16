@@ -6,6 +6,44 @@ import Synchronization
 import Testing
 
 @Suite struct CoreMIDITests {
+    @Test func umpRoutesToMatchingPortsAndDestinations() throws {
+        let receipts = Mutex<[UInt32]>([])
+        let messages: [UInt32] = [0x10f80000, 0x40903c00, 0xffff0000]
+        let receive: MIDIReceiveBlock = { list, context in
+            #expect(list.pointee.protocol == ._2_0)
+            #expect(list.pointee.numPackets == 1)
+            #expect(list.pointee.packet.timeStamp == 99)
+            #expect(list.pointee.packet.wordCount == 3)
+            #expect(list.pointee.packet.words.0 == 0x10f80000)
+            #expect(list.pointee.packet.words.1 == 0x40903c00)
+            receipts.withLock { $0.append(context == nil ? 0 : 1) }
+        }
+        var client: UInt32 = 0
+        try #require(MIDIClientCreate("UMP", nil, nil, &client) == 0)
+        defer { _ = MIDIClientDispose(client) }
+        var input: UInt32 = 0, output: UInt32 = 0, source: UInt32 = 0, destination: UInt32 = 0
+        try #require(MIDIInputPortCreateWithProtocol(client, "In", ._2_0, &input, receive) == 0)
+        try #require(MIDIOutputPortCreate(client, "Out", &output) == 0)
+        try #require(MIDISourceCreateWithProtocol(client, "Source", ._2_0, &source) == 0)
+        try #require(MIDIDestinationCreateWithProtocol(client, "Destination", ._2_0, &destination, receive) == 0)
+        try #require(MIDIPortConnectSource(input, source, UnsafeMutableRawPointer(bitPattern: 42)) == 0)
+        var list = MIDIEventList()
+        try withUnsafeMutablePointer(to: &list) { list in
+            let first = MIDIEventListInit(list, ._2_0)
+            try #require(MIDIEventListAdd(list, MemoryLayout<MIDIEventList>.stride, first, 99, messages.count, messages) != nil)
+            #expect(MIDISendEventList(output, destination, list) == 0)
+            #expect(MIDIReceivedEventList(source, list) == 0)
+            #expect(MIDIPortDisconnectSource(input, source) == 0)
+            #expect(MIDIReceivedEventList(source, list) == 0)
+            first.pointee.wordCount = 2
+            #expect(MIDISendEventList(output, destination, list) != 0)
+            first.pointee.wordCount = 3
+            list.pointee.protocol = ._1_0
+            #expect(MIDISendEventList(output, destination, list) != 0)
+        }
+        #expect(receipts.withLock { $0 } == [0, 1])
+    }
+
     @Test func packetLayoutAndCapacity() throws {
         #expect(MemoryLayout<MIDIPacketList>.offset(of: \.packet) == 4)
         #expect(MemoryLayout<MIDIPacket>.offset(of: \.data) == 10)

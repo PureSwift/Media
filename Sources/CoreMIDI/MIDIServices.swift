@@ -30,17 +30,21 @@ private final class Registry: @unchecked Sendable {
         let context: UInt
         let notify: MIDINotifyProc?
         let read: MIDIReadProc?
+        let eventProtocol: MIDIProtocolVersion?
+        let readEvents: MIDIReceiveBlock?
         var object: AnyObject?
         var connections: [MIDIEndpointRef: UInt] = [:]
 
         init(_ owner: MIDIClientRef, _ kind: Kind, _ name: NSString, _ context: UnsafeMutableRawPointer?,
-             _ notify: MIDINotifyProc?, _ read: MIDIReadProc?) {
+             _ notify: MIDINotifyProc?, _ read: MIDIReadProc?, _ eventProtocol: MIDIProtocolVersion?, _ readEvents: MIDIReceiveBlock?) {
             self.owner = owner
             self.kind = kind
             self.name = name as String
             self.context = UInt(bitPattern: context)
             self.notify = notify
             self.read = read
+            self.eventProtocol = eventProtocol
+            self.readEvents = readEvents
         }
 
         func deliver(_ messages: [MIDIMessage], _ connection: UInt) {
@@ -79,9 +83,10 @@ private final class Registry: @unchecked Sendable {
     private var next: MIDIObjectRef = 0x4000_0000
 
     func create(_ owner: MIDIClientRef, _ kind: Kind, _ name: NSString, _ context: UnsafeMutableRawPointer?,
-                _ notify: MIDINotifyProc?, _ read: MIDIReadProc?, _ result: UnsafeMutablePointer<MIDIObjectRef>) -> Int32 {
+                _ notify: MIDINotifyProc?, _ read: MIDIReadProc?, _ result: UnsafeMutablePointer<MIDIObjectRef>,
+                eventProtocol: MIDIProtocolVersion? = nil, readEvents: MIDIReceiveBlock? = nil) -> Int32 {
         result.pointee = 0
-        let entry = Entry(owner, kind, name, context, notify, read)
+        let entry = Entry(owner, kind, name, context, notify, read, eventProtocol, readEvents)
         let status: Int32 = lock.withLock {
             guard next < UInt32.max else { return -10844 }
             if kind == .client {
@@ -89,19 +94,36 @@ private final class Registry: @unchecked Sendable {
             } else {
                 guard let client = objects[owner]?.object as? MIDIClient else { return kMIDIInvalidClient }
                 do {
-                    switch kind {
-                    case .client: return kMIDIInvalidClient
-                    case .source: entry.object = try client.makeSource(name: entry.name)
-                    case .destination:
-                        entry.object = try client.makeDestination(name: entry.name) { [weak entry] in entry?.deliver($0, 0) }
-                    case .output: entry.object = try client.makeOutputPort(name: entry.name)
-                    case .input:
-                        entry.object = try client.makeInputPort(name: entry.name) { [weak entry, weak self] source, messages in
-                            guard let self, let entry else { return }
-                            let data = self.lock.withLock {
-                                entry.connections.first { self.objects[$0.key]?.object === source }?.value
+                    if let version = eventProtocol {
+                        switch kind {
+                        case .source:
+                            entry.object = try client.makeEventSource(name: entry.name, protocol: version)
+                        case .destination:
+                            entry.object = try client.makeEventDestination(name: entry.name, protocol: version) { [weak entry] packets in
+                                guard let read = entry?.readEvents else { return }
+                                withEventList(version, packets) { read($0, nil) }
                             }
-                            if let data { entry.deliver(messages, data) }
+                        case .input:
+                            entry.object = try client.makeEventInputPort(name: entry.name, protocol: version) { [weak entry, weak self] source, packets in
+                                guard let self, let entry, let read = entry.readEvents,
+                                      let data = self.connectionContext(entry, source) else { return }
+                                withEventList(version, packets) { read($0, UnsafeMutableRawPointer(bitPattern: data)) }
+                            }
+                        default: return -50
+                        }
+                    } else {
+                        switch kind {
+                        case .client: return kMIDIInvalidClient
+                        case .source: entry.object = try client.makeSource(name: entry.name)
+                        case .destination:
+                            entry.object = try client.makeDestination(name: entry.name) { [weak entry] in entry?.deliver($0, 0) }
+                        case .output: entry.object = try client.makeOutputPort(name: entry.name)
+                        case .input:
+                            entry.object = try client.makeInputPort(name: entry.name) { [weak entry, weak self] source, messages in
+                                guard let self, let entry else { return }
+                                let data = self.connectionContext(entry, source)
+                                if let data { entry.deliver(messages, data) }
+                            }
                         }
                     }
                 } catch { return kMIDIInvalidClient }
@@ -113,6 +135,10 @@ private final class Registry: @unchecked Sendable {
         }
         if status == 0 && (kind == .source || kind == .destination) { changed() }
         return status
+    }
+
+    private func connectionContext(_ entry: Entry, _ source: MIDISource) -> UInt? {
+        lock.withLock { entry.connections.first { objects[$0.key]?.object === source }?.value }
     }
 
     private func changed() {
@@ -191,9 +217,39 @@ private final class Registry: @unchecked Sendable {
         do { try sender.publish(decode(packets)); return 0 } catch { return -50 }
     }
 
+    func sendEvents(_ port: MIDIPortRef, _ destination: MIDIEndpointRef, _ list: UnsafePointer<MIDIEventList>) -> Int32 {
+        let (output, endpoint) = lock.withLock { (objects[port]?.object as? MIDIOutputPort, objects[destination]) }
+        guard let output else { return kMIDIInvalidPort }
+        guard let endpoint else { return kMIDIUnknownEndpoint }
+        guard let target = endpoint.object as? MIDIDestination, let expected = target.eventProtocol else {
+            return kMIDIWrongEndpointType
+        }
+        do {
+            let (version, packets) = try decodeEvents(list)
+            guard expected == version else { return -50 }
+            try output.sendEvents(packets, to: target)
+            return 0
+        } catch { return -50 }
+    }
+
+    func receiveEvents(_ source: MIDIEndpointRef, _ list: UnsafePointer<MIDIEventList>) -> Int32 {
+        guard let entry = lock.withLock({ objects[source] }) else { return kMIDIUnknownEndpoint }
+        guard let sender = entry.object as? MIDISource, let expected = sender.eventProtocol else {
+            return kMIDIWrongEndpointType
+        }
+        do {
+            let (version, packets) = try decodeEvents(list)
+            guard expected == version else { return -50 }
+            try sender.publishEvents(packets)
+            return 0
+        } catch { return -50 }
+    }
+
     func endpoints(_ kind: Kind) -> [MIDIEndpointRef] {
         lock.withLock { objects.compactMap { $0.value.kind == kind ? $0.key : nil }.sorted() }
     }
+
+    func eventProtocol(_ ref: MIDIObjectRef) -> MIDIProtocolVersion? { lock.withLock { objects[ref]?.eventProtocol } }
 
     func name(_ ref: MIDIObjectRef) -> String? { lock.withLock { objects[ref]?.name } }
 }
@@ -282,4 +338,36 @@ public func MIDIObjectName(_ ref: MIDIObjectRef) -> String? { registry.name(ref)
 @discardableResult
 public func MIDISendToEndpoint(_ destination: MIDIEndpointRef, _ packets: UnsafePointer<MIDIPacketList>) -> Int32 {
     registry.send(nil, destination, packets)
+}
+
+public func MIDIInputPortCreateWithProtocol(_ client: MIDIClientRef, _ name: NSString, _ version: MIDIProtocolID,
+                                            _ result: UnsafeMutablePointer<MIDIPortRef>, _ read: @escaping MIDIReceiveBlock) -> Int32 {
+    registry.create(client, .input, name, nil, nil, nil, result, eventProtocol: version.version, readEvents: read)
+}
+
+public func MIDISourceCreateWithProtocol(_ client: MIDIClientRef, _ name: NSString, _ version: MIDIProtocolID,
+                                         _ result: UnsafeMutablePointer<MIDIEndpointRef>) -> Int32 {
+    registry.create(client, .source, name, nil, nil, nil, result, eventProtocol: version.version)
+}
+
+public func MIDIDestinationCreateWithProtocol(_ client: MIDIClientRef, _ name: NSString, _ version: MIDIProtocolID,
+                                              _ result: UnsafeMutablePointer<MIDIEndpointRef>, _ read: @escaping MIDIReceiveBlock) -> Int32 {
+    registry.create(client, .destination, name, nil, nil, nil, result, eventProtocol: version.version, readEvents: read)
+}
+
+public func MIDISendEventList(_ port: MIDIPortRef, _ destination: MIDIEndpointRef, _ list: UnsafePointer<MIDIEventList>) -> Int32 {
+    registry.sendEvents(port, destination, list)
+}
+
+public func MIDIReceivedEventList(_ source: MIDIEndpointRef, _ list: UnsafePointer<MIDIEventList>) -> Int32 {
+    registry.receiveEvents(source, list)
+}
+
+@_spi(MIDIHost)
+public func MIDIObjectProtocol(_ ref: MIDIObjectRef) -> MIDIProtocolID? {
+    switch registry.eventProtocol(ref) {
+    case .midi1: return ._1_0
+    case .midi2: return ._2_0
+    case nil: return nil
+    }
 }

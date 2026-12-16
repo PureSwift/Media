@@ -49,5 +49,5 @@ public struct MIDIMessage: Equatable, Sendable {
 
 public enum MIDIError: Error, Equatable, Sendable {
     case invalidChannel, invalidData, invalidLength, closed, notConnected
-    case invalidEndpoint, transportUnavailable
+    case invalidEndpoint, transportUnavailable, protocolMismatch
 }
