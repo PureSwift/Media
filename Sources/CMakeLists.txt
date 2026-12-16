@@ -33,6 +33,8 @@ if(MEDIA_BUILD_SDL)
   # Apple's media frameworks, over the libraries above and Cacao.
   if(MEDIA_BUILD_AVFOUNDATION)
     media_add_library(CoreAudioTypes)
+    media_add_library(CoreMIDI)
+    target_link_libraries(CoreMIDI PUBLIC MIDI)
 
     media_add_library(CoreVideo)
     target_link_libraries(CoreVideo PUBLIC MediaCore PixelBuffers)
@@ -44,7 +46,7 @@ if(MEDIA_BUILD_SDL)
     target_link_libraries(VideoToolbox PUBLIC MediaCore PixelBuffers VideoCodec CoreVideo CoreMedia)
 
     media_add_library(AudioToolbox)
-    target_link_libraries(AudioToolbox PUBLIC MediaCore MediaFiles AudioCodec MediaSDL CoreAudioTypes CoreVideo)
+    target_link_libraries(AudioToolbox PUBLIC CoreMIDI MediaCore MediaFiles AudioCodec MediaSDL CoreAudioTypes CoreVideo)
 
     media_add_library(AVFoundation)
     target_link_libraries(AVFoundation PUBLIC

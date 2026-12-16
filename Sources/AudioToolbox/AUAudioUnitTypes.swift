@@ -5,8 +5,6 @@ import Foundation
 
 public typealias AUAudioObjectID = UInt32
 
-public typealias MIDIChannelNumber = UInt8
-
 public typealias AUAudioUnitStatus = OSStatus
 
 public typealias AUAudioFrameCount = UInt32

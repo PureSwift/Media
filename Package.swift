@@ -120,6 +120,7 @@ var appleDependencies: [Package.Dependency] {
 }
 var appleProducts: [Product] {
     [
+        .library(name: "CoreMIDI", targets: ["CoreMIDI"]),
         .library(name: "CoreAudioTypes", targets: ["CoreAudioTypes"]),
         .library(name: "CoreVideo", targets: ["CoreVideo"]),
         .library(name: "CoreMedia", targets: ["CoreMedia"]),
@@ -129,12 +130,13 @@ var appleProducts: [Product] {
         .library(name: "AVKit", targets: ["AVKit"]),
     ]
 }
-var conformanceDependencies: [Target.Dependency] { ["CoreAudioTypes", "CoreVideo", "CoreMedia", "VideoToolbox", "AudioToolbox", "AVFoundation"] }
+var conformanceDependencies: [Target.Dependency] { ["CoreMIDI", "CoreAudioTypes", "CoreVideo", "CoreMedia", "VideoToolbox", "AudioToolbox", "AVFoundation"] }
 var appleTargets: [Target] {
     [
         // `AudioStreamBasicDescription` and the constants that describe
         // audio.
         .target(name: "CoreAudioTypes"),
+        .target(name: "CoreMIDI", dependencies: ["MIDI"]),
         // `CVPixelBuffer` and its pool, over PixelBuffers, and the
         // CoreFoundation names Apple's media frameworks use.
         .target(name: "CoreVideo", dependencies: ["MediaCore", "PixelBuffers"]),
@@ -146,7 +148,7 @@ var appleTargets: [Target] {
         // `AudioConverter`, `AudioFile` and `ExtAudioFile`, over AudioCodec
         // and MediaFiles; and audio queues and units, which play through
         // MediaSDL.
-        .target(name: "AudioToolbox", dependencies: ["MediaCore", "MediaFiles", "AudioCodec", "MediaSDL", "CoreAudioTypes", "CoreVideo"]),
+        .target(name: "AudioToolbox", dependencies: ["CoreMIDI", "MediaCore", "MediaFiles", "AudioCodec", "MediaSDL", "CoreAudioTypes", "CoreVideo"]),
         // `AVPlayer`, which decodes on a thread of its own and publishes
         // pictures to one of Cacao's external surfaces.
         .target(

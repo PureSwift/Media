@@ -1,3 +1,4 @@
+@_spi(MIDIHost) import CoreMIDI
 import CoreAudioTypes
 import Foundation
 import Glibc
@@ -22,6 +23,7 @@ final class MusicPlayerObject: @unchecked Sendable {
     private var generation = 0
     /// The notes that are on, and when they go off.
     private var notes: [(beat: MusicTimeStamp, unit: AudioUnit, channel: UInt8, note: UInt8, velocity: UInt8)] = []
+    private var routedNotes: [(beat: MusicTimeStamp, off: () -> Void)] = []
     private var extendedNotes: [(beat: MusicTimeStamp, unit: AudioUnit, group: UInt32, note: NoteInstanceID)] = []
 
     static func from(_ reference: MusicPlayer) -> MusicPlayerObject {
@@ -98,6 +100,7 @@ final class MusicPlayerObject: @unchecked Sendable {
     /// Gets the sequence's graph ready to play.
     func preroll() -> OSStatus {
         guard let sequence = lock.withLock({ sequence }) else { return kAudioToolboxErr_NoSequence }
+        if sequence.lock.withLock({ sequence.hostOutput != nil }) { return noErr }
         // Only where something's played by it.
         guard sequence.tracks.contains(where: { track in
             track.endpoint == nil && track.events.contains { $0.type != kMusicEventType_User && $0.type != kMusicEventType_Meta }
@@ -115,7 +118,8 @@ final class MusicPlayerObject: @unchecked Sendable {
         guard !playing else { return noErr }
         let status = preroll()
         guard status == noErr else { return status }
-        if let graph = sequence.tracks.isEmpty ? nil : sequence.playingGraph(), AudioUnitGraph.from(graph).isInitialized {
+        if sequence.lock.withLock({ sequence.hostOutput == nil && sequence.tracks.contains { $0.endpoint == nil } }),
+           let graph = sequence.playingGraph(), AudioUnitGraph.from(graph).isInitialized {
             let status = AUGraphStart(graph)
             guard status == noErr else { return status }
         }
@@ -204,11 +208,55 @@ final class MusicPlayerObject: @unchecked Sendable {
             if event.type == kMusicEventType_User {
                 callback?(userData, sequence.reference, track.reference, beat,
                           UnsafePointer(event.data.assumingMemoryBound(to: MusicEventUserData.self)), start, end)
-            } else if track.endpoint == nil, let unit = sequence.unit(of: track) {
-                play(event, beat, unit)
+            } else {
+                let (host, endpoint, node) = sequence.lock.withLock { (sequence.hostOutput, track.endpoint, track.node) }
+                if let host {
+                    route(event, beat, generation) { host(endpoint, node, $0) }
+                } else if let endpoint {
+                    route(event, beat, generation) { Self.sendMIDI($0, to: endpoint) }
+                } else if let unit = sequence.unit(of: track) {
+                    play(event, beat, unit)
+                }
             }
         }
         for note in lock.withLock({ self.generation == generation ? notesOff { $0 <= end } : [] }) { note() }
+    }
+
+    private static func sendMIDI(_ bytes: [UInt8], to endpoint: MIDIEndpointRef) {
+        guard !bytes.isEmpty else { return }
+        let capacity = max(MemoryLayout<MIDIPacketList>.stride, 14 + min(bytes.count, 65535))
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: 8)
+        defer { storage.deallocate() }
+        let list = storage.bindMemory(to: MIDIPacketList.self, capacity: 1)
+        list.initialize(to: MIDIPacketList())
+        bytes.withUnsafeBufferPointer { buffer in
+            for start in stride(from: 0, to: bytes.count, by: 65535) {
+                let packet = MIDIPacketListInit(list)
+                if MIDIPacketListAdd(list, capacity, packet, 0, min(bytes.count - start, 65535), buffer.baseAddress! + start) != nil {
+                    MIDISendToEndpoint(endpoint, list)
+                }
+            }
+        }
+    }
+
+    private func route(_ event: MusicEvent, _ beat: MusicTimeStamp, _ generation: Int, _ send: @escaping ([UInt8]) -> Void) {
+        if let note = event.note {
+            let channel = note.channel & 15
+            send([0x90 | channel, note.note, note.velocity])
+            let off = { send([0x80 | channel, note.note, note.releaseVelocity]) }
+            // A destination can stop the player from inside the note-on callback.
+            let stopped = lock.withLock {
+                guard self.generation == generation else { return true }
+                routedNotes.append((beat + Double(note.duration), off))
+                return false
+            }
+            if stopped { off() }
+        } else if let message = event.channelMessage {
+            let kind = message.status & 0xf0
+            send(kind == 0xc0 || kind == 0xd0 ? [message.status, message.data1] : [message.status, message.data1, message.data2])
+        } else if let bytes = event.rawBytes, !bytes.isEmpty {
+            send(Array(bytes))
+        }
     }
 
     private func play(_ event: MusicEvent, _ beat: MusicTimeStamp, _ unit: AudioUnit) {
@@ -241,7 +289,8 @@ final class MusicPlayerObject: @unchecked Sendable {
     /// What turns off the notes due, taken out of those that are on. Called
     /// with the lock held, and to be done without it.
     private func notesOff(_ isDue: (MusicTimeStamp) -> Bool) -> [() -> Void] {
-        var off: [() -> Void] = []
+        var off = routedNotes.filter { isDue($0.beat) }.sorted { $0.beat < $1.beat }.map(\.off)
+        routedNotes.removeAll { isDue($0.beat) }
         for note in notes.filter({ isDue($0.beat) }).sorted(by: { $0.beat < $1.beat }) {
             off.append { MusicDeviceMIDIEvent(note.unit, UInt32(0x80 | note.channel), UInt32(note.note), UInt32(note.velocity), 0) }
         }
