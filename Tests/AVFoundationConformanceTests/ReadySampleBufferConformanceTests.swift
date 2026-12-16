@@ -117,7 +117,10 @@ import Testing
             temporalLayerID: 1, profileSpace: 2, tierFlag: 3, profileIndex: 4, profileCompatibilityFlags: Data(0..<4),
             constraintIndicatorFlags: nil, levelIndex: 5)
         attachments.hevcTemporalInfo = info
-        #expect(attachments.hevcTemporalInfo == info)
+        // macOS 26 gives nil for what was just set.
+        if #available(macOS 27, iOS 27, tvOS 27, watchOS 27, visionOS 27, *) {
+            #expect(attachments.hevcTemporalInfo == info)
+        }
     }
 
     // MARK: Samples
