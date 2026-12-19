@@ -1,6 +1,6 @@
 // What Apple's header defines for C: for Swift they only have values.
 
-public let CMITEMCOUNT_MAX: Int = 9223372036854775807
+public let CMITEMCOUNT_MAX: Int = Int.max
 
 public let COREMEDIA_CMBASECLASS_VERSION_IS_POINTER_ALIGNED: Bool = true
 public let COREMEDIA_DECLARE_BRIDGED_TYPES: Bool = true
