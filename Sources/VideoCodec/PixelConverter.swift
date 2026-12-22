@@ -63,7 +63,7 @@ public final class PixelConverter {
         if pool?.width != width || pool?.height != height {
             pool = PixelBufferPool(width: width, height: height, format: format)
         }
-        let output = pool!.makeBuffer(color: outputColor(for: picture.color))
+        let output = pool!.makeBuffer(color: outputColor(for: picture, height: height))
         try convert(picture, into: output)
         return output
     }
@@ -98,8 +98,10 @@ public final class PixelConverter {
     /// The context for this picture and output, made again when either
     /// changes.
     private func prepare(for picture: PixelBuffer, sourceFormat: AVPixelFormat, output: PixelBuffer) throws -> UnsafeMutableRawPointer {
-        let matrix = picture.color.matrix == .unspecified
-            ? (picture.height >= 720 ? MatrixCoefficients.bt709 : .smpte170M) : picture.color.matrix
+        // RGB has no matrix: made YUV, it's with the one the output says.
+        let matrix = !picture.format.isYUV && format.isYUV
+            ? yuvMatrix(output.color.matrix, height: output.height)
+            : picture.color.matrix == .unspecified ? yuvMatrix(.unspecified, height: picture.height) : picture.color.matrix
         let key = Key(width: picture.width, height: picture.height, format: picture.format, matrix: matrix,
                       range: picture.color.range, outputWidth: output.width, outputHeight: output.height,
                       outputRange: format.isYUV ? output.color.range : .full)
@@ -129,10 +131,21 @@ public final class PixelConverter {
     }
 
     /// The color of a picture converted to this format.
-    private func outputColor(for color: ColorInfo) -> ColorInfo {
-        guard !format.isYUV else { return color }
+    private func outputColor(for picture: PixelBuffer, height: Int) -> ColorInfo {
+        var color = picture.color
+        guard !format.isYUV else {
+            if !picture.format.isYUV { color.matrix = yuvMatrix(color.matrix, height: height) }
+            return color
+        }
         return ColorInfo(primaries: color.primaries, transferFunction: color.transferFunction, matrix: .identity, range: .full)
     }
+}
+
+/// The matrix of YUV pictures that say `matrix`: where that's none, the one
+/// pictures of their height usually have.
+private func yuvMatrix(_ matrix: MatrixCoefficients, height: Int) -> MatrixCoefficients {
+    guard matrix == .unspecified || matrix == .identity else { return matrix }
+    return height >= 720 ? .bt709 : .smpte170M
 }
 
 /// Copies a picture's rows into another of its format and size.

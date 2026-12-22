@@ -319,10 +319,21 @@ public final class VideoDecoder {
             width: Int(reference.pointee.width),
             height: Int(reference.pointee.height),
             format: pixelFormat,
-            color: ColorInfo(frame: reference),
+            color: color(of: reference, isYUV: pixelFormat.isYUV),
             planesNoCopy: planes,
             release: release
         )
+    }
+
+    /// A frame's color, as the coded pictures say, and where they don't, as
+    /// what holds them does: MPEG-4's have no more than that in most files.
+    private func color(of frame: UnsafePointer<AVFrame>, isYUV: Bool) -> ColorInfo {
+        var color = ColorInfo(frame: frame)
+        guard isYUV else { return color }
+        if color.primaries == .unspecified { color.primaries = format.color.primaries }
+        if color.transferFunction == .unspecified { color.transferFunction = format.color.transferFunction }
+        if color.matrix == .unspecified, format.color.matrix != .identity { color.matrix = format.color.matrix }
+        return color
     }
 
     /// A frame in memory, converted to `format`, for one whose own
@@ -399,7 +410,7 @@ public final class VideoDecoder {
             width: Int(frame.pointee.width),
             height: Int(frame.pointee.height),
             format: pixelFormat,
-            color: ColorInfo(frame: frame),
+            color: color(of: frame, isYUV: pixelFormat.isYUV),
             dmaBuffer: DMABuffer(
                 planes: planes, modifier: cffmpeg_drm_modifier(descriptor), identifier: surfaceIdentifier(of: frame)
             ),

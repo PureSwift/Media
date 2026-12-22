@@ -459,9 +459,14 @@ private final class PictureFeed: TrackFeed {
             segment.exactRate > .zero
                 ? [segment.start.denominator, (ExactTime(1, Int128(first.timescale)) / segment.exactRate).denominator] : [segment.start.denominator]
         }
+        // RGB's, which YUV can't have.
+        var color = video.color
+        if color.matrix == .identity { color.matrix = height >= 720 ? .bt709 : .smpte170M }
         let reader = try TimelineReader(MediaTimeline())
         self.reader = reader
         let start = track.segments.first { $0.content != .empty }
+        let shown = try start.flatMap { try reader.picture(at: $0.start, in: track)?.image as? PixelBuffer }
+        let isRGB = shown.map { !$0.format.isYUV } ?? false
         // Pictures a second, as fast as the first segment plays them.
         let frameRate = first.frameRate * (start?.rate ?? 1)
         var encoder: VideoEncoder?
@@ -474,15 +479,17 @@ private final class PictureFeed: TrackFeed {
                 pixelFormats.removeAll { $0 == .i420 }
                 pixelFormats.insert(.i420, at: 0)
             } else {
-                let source = try start.flatMap { try reader.picture(at: $0.start, in: track)?.image as? PixelBuffer }
-                if let nearest = VideoEncoder.pixelFormat(for: codec, nearest: source?.format ?? .i420) { pixelFormats.insert(nearest, at: 0) }
+                if let nearest = VideoEncoder.pixelFormat(for: codec, nearest: shown?.format ?? .i420) { pixelFormats.insert(nearest, at: 0) }
             }
             for pixelFormat in pixelFormats where encoder == nil {
+                // RGB is of every value; as YUV, only JPEG is, as few files
+                // can say so of others.
+                if isRGB { color.range = codec == .jpeg || !pixelFormat.isYUV ? .full : .video }
                 do {
                     encoder = try VideoEncoder(settings: VideoEncoder.Settings(
                         // MPEG-4 counts time in 16 bits.
                         codec: codec, width: width, height: height, pixelFormat: pixelFormat,
-                        timescale: commonScale(scales, limit: codec == .mpeg4Video ? 65535 : 1_000_000), color: video.color,
+                        timescale: commonScale(scales, limit: codec == .mpeg4Video ? 65535 : 1_000_000), color: color,
                         bitRate: options.videoBitRate ?? (codec == .h264 || codec == .hevc ? nil : first.bitRate),
                         frameRate: frameRate > 0 ? frameRate : nil
                     ))
@@ -498,10 +505,11 @@ private final class PictureFeed: TrackFeed {
         if options.width == nil, options.height == nil { format.pixelAspectRatio = video.pixelAspectRatio }
         self.format = .video(format)
         converter = try PixelConverter(to: encoder.settings.pixelFormat, width: width, height: height)
-        // Black, in the source's range.
-        let blank = PixelBuffer(width: width, height: height, format: .i420, color: video.color)
+        // Black, in the track's range.
+        color = encoder.settings.color
+        let blank = PixelBuffer(width: width, height: height, format: .i420, color: color)
         for plane in 0..<3 {
-            let value: UInt8 = plane > 0 ? 128 : video.color.range == .full ? 0 : 16
+            let value: UInt8 = plane > 0 ? 128 : color.range == .full ? 0 : 16
             blank.withMutablePlane(plane) { bytes in for index in bytes.indices { bytes[index] = value } }
         }
         self.blank = encoder.settings.pixelFormat == .i420 ? blank : try converter.convert(blank)
@@ -525,7 +533,13 @@ private final class PictureFeed: TrackFeed {
         let pixels: PixelBuffer
         if let source = picture?.image as? PixelBuffer {
             let isReady = source.format == encoder.settings.pixelFormat && source.width == encoder.settings.width && source.height == encoder.settings.height && source.isInMemory
-            pixels = isReady ? source : try converter.convert(source)
+            if source.format.isYUV || !encoder.settings.pixelFormat.isYUV {
+                pixels = isReady ? source : try converter.convert(source)
+            } else {
+                // RGB becomes YUV of the color the track is said to have.
+                pixels = PixelBuffer(width: encoder.settings.width, height: encoder.settings.height, format: encoder.settings.pixelFormat, color: encoder.settings.color)
+                try converter.convert(source, into: pixels)
+            }
         } else {
             pixels = blank
         }
