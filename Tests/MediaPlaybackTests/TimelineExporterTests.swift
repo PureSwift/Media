@@ -261,6 +261,29 @@ import VideoCodec
         #expect(try pictures(source).map(\.number) == Array(0..<5))
     }
 
+    /// RGB keeps its colors when it's encoded as YUV, whatever the file says
+    /// they are.
+    @Test(arguments: [.bt709, .smpte170M, .unspecified, .identity] as [MatrixCoefficients], [ColorRange.video, .full])
+    func rgbKeepsItsColors(matrix: MatrixCoefficients, range: ColorRange) throws {
+        let format = PixelFormat(ffmpegName: "rgb24")!, color = ColorInfo(primaries: .bt709, transferFunction: .bt709, matrix: matrix, range: range)
+        for codec in [CodecType.animation, .png] {
+            let encoder = try VideoEncoder(settings: .init(codec: codec, width: 64, height: 48, pixelFormat: format, timescale: 1, color: color))
+            let picture = PixelBuffer(width: 64, height: 48, format: format, color: color)
+            picture.withMutablePlane(0) { bytes in for index in bytes.indices { bytes[index] = [20, 200, 40][index % picture.planes[0].bytesPerRow % 3] } }
+            let writer = try MediaWriter(inMemory: "mov"), track = try writer.addTrack(.video(encoder.format), timescale: 600)
+            for var sample in try encoder.encode(picture, presentationTime: .zero) + encoder.finish() {
+                sample.timing.duration = MediaTime(value: 1, timescale: 1)
+                try writer.write(sample, to: track)
+            }
+            try writer.finish()
+            let timeline = try MediaReader(source: .data(try #require(writer.data))).timeline
+            let (source, _) = try export(timeline, options: .init(passthrough: .never, videoCodec: .mpeg4Video, videoBitRate: 1_000_000))
+            let shown = try #require(try PictureReader(source: source).picture(at: .zero)?.image as? PixelBuffer)
+            let found = try PixelConverter(to: .rgba8).convert(shown).withPlane(0) { plane in (0..<3).map { Int(plane[64 * 4 + 40 + $0]) } }
+            #expect(zip(found, [20, 200, 40]).allSatisfy { abs($0 - $1) < 10 }, "\(codec): \(found)")
+        }
+    }
+
     @Test func theEncoderIsToldTheFrameRate() throws {
         try whereThereIsAnEncoder {
             let timeline = try TestMovie(count: 5, size: (640, 480)).timeline()
