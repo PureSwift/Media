@@ -6,6 +6,18 @@ import Testing
 /// Encodes PCM and decodes it again, with libavcodec's own codecs.
 @Suite struct AudioCodecTests {
 
+    /// Codecs FFmpeg decodes and doesn't encode have a decoder by their
+    /// codes.
+    @Test(arguments: [.mace3, .mace6, .qDesign, .qDesign2, .pureVoice, .amrNarrowband, .amrWideband, .gsm] as [CodecType])
+    func findsDecodersOfOldCodecs(codec: CodecType) throws {
+        _ = try AudioDecoder(format: AudioFormat(codec: codec, sampleRate: 8000, channelLayout: .mono))
+        #expect(throws: AudioCodecError.unsupportedCodec(codec)) {
+            // No encoder that comes with FFmpeg.
+            guard ![.gsm, .amrNarrowband, .amrWideband].contains(codec) else { throw AudioCodecError.unsupportedCodec(codec) }
+            _ = try AudioEncoder(settings: .init(codec: codec, sampleRate: 8000, channelLayout: .mono))
+        }
+    }
+
     /// `frames` frames of a 440 Hz sine, in every channel, as 16-bit
     /// integers or 32-bit floats, interleaved.
     private func sine(frames: Int, rate: Double, channels: Int, layout: PCMLayout) -> [UInt8] {
