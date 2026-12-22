@@ -47,7 +47,7 @@ let package = Package(
         .library(name: "MediaSDL", targets: ["MediaSDL"]),
     ] + appleProducts,
     dependencies: [
-        .package(url: "https://github.com/PureSwift/SDL.git", branch: "master"),
+        .package(url: "https://github.com/PureSwift/SDL.git", from: "3.3.0"),
     ] + appleDependencies,
     targets: [
         .target(name: "MIDI"),
@@ -116,7 +116,7 @@ let package = Package(
 #if os(Linux)
 var appleDependencies: [Package.Dependency] {
     [
-        .package(url: "https://github.com/PureSwift/Cacao.git", branch: "develop"),
+        .package(url: "https://github.com/PureSwift/Cacao.git", from: "0.8.2"),
     ]
 }
 var appleProducts: [Product] {
