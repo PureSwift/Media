@@ -8,10 +8,11 @@ any platform Swift does.
 | `MIDI` | Swift MIDI 1 messages, clients, ports and virtual endpoints. |
 | `MediaCore` | Media time and time ranges, timelines edited from pieces of files, media and codec types, color, format descriptions, and sample buffers: the values the other targets pass around. No dependencies. |
 | `PixelBuffers` | Pictures in memory or in GPU buffers shared as dma-bufs, in packed and planar formats (BGRA, RGBA, NV12, I420, P010, gray, and the rest of FFmpeg's in memory), with their color, and pools that reuse them. |
-| `VideoCodec` | Decoding coded video (H.264, HEVC, AV1, VP8, VP9, MPEG-4, MPEG-2, MPEG-1, H.263, VC-1, Theora, JPEG, ProRes) to pixel buffers, and encoding pixel buffers, on FFmpeg's libavcodec; converting pictures between formats and sizes, on libswscale. |
-| `AudioCodec` | Decoding coded audio (AAC, Opus, MP3, MP2, FLAC, Vorbis, AC-3, E-AC-3, ALAC) to linear PCM in any layout, rate and channels, encoding PCM, and playing PCM faster or slower at the same pitch, on libavcodec, libswresample and libavfilter. |
-| `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files; their tags, artwork, chapters and tracks' attributes; from and to memory too, on FFmpeg's libavformat. |
+| `VideoCodec` | Decoding coded video (H.264, HEVC, AV1, VP8, VP9, MPEG-4, MPEG-2, MPEG-1, H.261, H.263, VC-1, Theora, JPEG, ProRes, DV, the older ones of QuickTime files such as Cinepak, Sorenson Video and Animation, uncompressed, and PNG, TIFF, BMP and GIF) to pixel buffers, and encoding pixel buffers, on FFmpeg's libavcodec; converting pictures between formats and sizes, on libswscale. |
+| `AudioCodec` | Decoding coded audio (AAC, Opus, MP3, MP2, FLAC, Vorbis, AC-3, E-AC-3, ALAC, AMR, IMA 4:1, µ-law, A-law, MACE, QDesign Music, PureVoice) to linear PCM in any layout, rate and channels, encoding PCM, and playing PCM faster or slower, at the same pitch or not, on libavcodec, libswresample and libavfilter. |
+| `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV, raw DV…) and still pictures', seeking, and writing them to files; their tags, artwork, chapters and tracks' attributes; from and to memory too, on FFmpeg's libavformat. |
 | `MediaPlayback` | Playing a file, a stream or a timeline: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster, slower or backward; decoding one picture at a time; and writing a timeline to a file. |
+| `MediaLog` | How much FFmpeg logs, and where it goes. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses; `SDLAudioRenderer`, which asks a closure for PCM as SDL needs it; and `SDLAudioRecorder`, which gives one what a device records. |
 | `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession`, `VTPixelTransferSession` and `VTPixelRotationSession`, `AudioConverter`, `AudioFormat`, `AudioFile` and `ExtAudioFile`, `AudioFileStream`, `AudioQueue`, `AudioUnit`, `AUGraph` and `AUAudioUnit`, `MusicSequence` and `MusicPlayer`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
@@ -125,9 +126,31 @@ and freed when the pixel buffer goes; its color and timing come with it. A
 picture in a format this library has no name for, such as 4:4:4 or 10-bit
 4:2:0, comes in FFmpeg's (`PixelFormat(ffmpegName: "yuv444p")`), which
 `PixelConverter` converts like any other.
+A codec is a `CodecType`, the four characters a QuickTime file has for it,
+and `name` what it's called: `CodecType.sorensonVideo3` is `SVQ3`, "Sorenson
+Video 3". Those whose kinds have codes of their own, such as ProRes, DV and
+Motion JPEG, are read as the kind the file says. Whether one can be decoded
+or encoded is up to the FFmpeg installed.
+
+Pictures of a palette's colors, as GIF's and Graphics' are, come as `.bgra8`,
+and black and white ones as `.gray8`. Alpha is straight, not premultiplied.
+
 `VideoEncoder` takes pixel buffers in presentation order and gives coded
 samples in decode order, with a `format` that holds the codec's
-configuration record, as a file's track needs.
+configuration record, as a file's track needs. Not every codec takes every
+pixel format: `VideoEncoder.pixelFormats(for:)` says which it does, and
+`pixelFormat(for:nearest:)` which is the closest to one. Give it the frame
+rate where it's known, for its bit rate and an H.264 stream's level; else it
+goes by the timescale:
+
+```swift
+let source = PixelFormat.bgra8
+let encoder = try VideoEncoder(settings: .init(
+    codec: .proRes4444, width: 1920, height: 1080,     // with its alpha
+    pixelFormat: VideoEncoder.pixelFormat(for: .proRes4444, nearest: source)!,
+    timescale: 30000, frameRate: 30000.0 / 1001
+))
+```
 
 On Linux, a decoder decodes on VA-API where the GPU can, and in software
 where it can't:
@@ -172,7 +195,8 @@ the magic cookie a file's track needs.
 
 `AudioTempo` makes interleaved float PCM last longer or shorter without
 changing its pitch, with libavfilter's atempo, from a thirty-second of its
-rate to thirty-two times:
+rate to thirty-two times; with `preservesPitch: false`, its pitch goes up and
+down with the rate, as a tape's does:
 
 ```swift
 let tempo = try AudioTempo(sampleRate: 48000, channelCount: 2, rate: 1.5)
@@ -205,6 +229,15 @@ its pixel aspect ratio is the file's, as an MP4's `pasp`, over the codec's.
 your own, and `MediaWriter(inMemory: "mp4")` writes there: its `data` is the
 file, once it's finished.
 
+A still picture's file (JPEG, PNG, TIFF, BMP, or a GIF of one picture) has a
+track of one picture, and `isStill` says so. It lasts a twenty-fifth of a
+second unless its source says how long; an animated GIF has its own times:
+
+```swift
+let source = MediaSource.url("title.png").showing(for: MediaTime(value: 5, timescale: 1))
+let title = try MediaReader(source: source).timeline   // five seconds
+```
+
 A reader has the file's `tags`, `artwork` and `chapters`, and each track its
 tags, disposition, display matrix, sizes, bit rate, sample count and volume,
 where the file says. A writer takes them before the first sample:
@@ -223,8 +256,10 @@ gives them all the same names: each has the file's key and its key space
 Other files' are as libavformat has them, which doesn't tell ID3 from APE in an
 MP3. In writing, libavformat decides which tags a container keeps, and in
 which key space: an MP4 or QuickTime file has any key only when some of its
-tags are `.quickTimeMetadata`. It writes no artwork to a QuickTime file, and
-every track of sound at full volume.
+tags are `.quickTimeMetadata`. It writes no artwork to a QuickTime file, nor
+how loud a track is, so `MediaWriter` puts these in the file's movie box
+itself, once libavformat has finished it: artwork as QuickTime metadata, and
+`TrackOptions.volume`, from 0, where 1 is full volume, in MP4 files too.
 
 ## MediaPlayback
 
@@ -249,15 +284,18 @@ instead, where it's within the tolerance, and `currentTime` is then where it
 landed.
 
 `setRate` plays from a thirty-second of the media's own rate to thirty-two
-times it, and backward at those rates, below zero, without sound,
+times it, and backward at those rates, below zero, its sound reversed,
 while playing or paused. Backward, the pictures from a keyframe on are
 decoded in software and shown last to first; played to its start, it has
 ended, and `hasMoreToPlay` says whether `play` goes on from where it is or
-starts again from the other end. The sound keeps its pitch, and what was queued at
-the old rate is queued again at the new one, so the change is heard at once:
+starts again from the other end. The sound keeps its pitch, unless
+`Player.Options.preservesPitch` or `setPreservesPitch` says it goes with the
+rate, and what was queued at the old rate is queued again at the new one, so
+the change is heard at once:
 
 ```swift
 try player.setRate(1.5)
+try player.setPreservesPitch(false)
 ```
 
 `volume`, from 0 to 1, and `isMuted` set the output's `gain`, which it applies
@@ -291,6 +329,18 @@ and the one before show, for stepping through it:
 let pictures = try PictureReader(source: .url("movie.mp4"))
 let picture = try pictures.picture(at: time)
 let next = try pictures.pictureTime(after: time)
+```
+
+## MediaLog
+
+FFmpeg writes what it has to say to the standard error. `MediaLog` says how
+much, or takes it instead, for the whole process:
+
+```swift
+import MediaLog
+
+MediaLog.level = .error                                 // or .quiet, for none
+MediaLog.setHandler { level, message in log(message) }  // nil sends it back there
 ```
 
 ## Apple's names
@@ -831,7 +881,7 @@ time. An item plays at a thirty-second of its
 own rate to thirty-two times it (`rate`, `defaultRate`, `playImmediately(atRate:)`),
 its sound at the same pitch. As Apple's, `rate` and `volume` say what they
 were given, and one outside what can be played is played as the nearest
-within. A rate below zero plays backward, without sound, to the item's
+within. A rate below zero plays backward, its sound reversed, to the item's
 start, where it pauses, or its time runs on with `actionAtItemEnd` of
 `.none`, as Apple's does. `volume` and
 `isMuted` are kept from one item to the next.
