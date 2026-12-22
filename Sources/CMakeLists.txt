@@ -14,6 +14,9 @@ media_add_c_module(CFFmpegFormat libavformat)
 target_link_libraries(CFFmpegResample INTERFACE CFFmpeg)
 target_link_libraries(CFFmpegFilter INTERFACE CFFmpeg)
 
+media_add_library(MediaLog)
+target_link_libraries(MediaLog PUBLIC CFFmpeg)
+
 media_add_library(VideoCodec)
 target_link_libraries(VideoCodec PUBLIC MediaCore PixelBuffers CFFmpeg CFFmpegScale)
 
