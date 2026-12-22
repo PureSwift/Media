@@ -251,6 +251,56 @@ import VideoCodec
         #expect(found.map(\.0) == [0, 1, 2].map { MediaTime(value: $0, timescale: 4) })
     }
 
+    @Test(arguments: [.proRes422, .proRes4444, .png, .tiff, .animation, .mpeg2Video] as [CodecType])
+    func encodesInThePixelsACodecTakes(codec: CodecType) throws {
+        let timeline = try TestMovie(count: 5).timeline()
+        let (source, _) = try export(timeline, options: .init(passthrough: .never, videoCodec: codec))
+        let track = try #require(try MediaReader(source: source).tracks.first)
+        #expect(track.format.codec == codec)
+        #expect(abs(track.frameRate - 30) < 0.5)
+        #expect(try pictures(source).map(\.number) == Array(0..<5))
+    }
+
+    @Test func theEncoderIsToldTheFrameRate() throws {
+        try whereThereIsAnEncoder {
+            let timeline = try TestMovie(count: 5, size: (640, 480)).timeline()
+            do {
+                let (source, _) = try export(timeline, options: .init(passthrough: .never, videoCodec: .h264))
+                guard case .video(let video)? = try MediaReader(source: source).tracks.first?.format else { return }
+                // The level, times ten, as an `avcC` has it: that of this
+                // size at 30 pictures a second, not at the timescale's.
+                #expect(video.configuration.count > 3 && video.configuration[3] == 30)
+            } catch let error as VideoCodecError {
+                // An encoder on hardware may be busy, or not there.
+                guard case .codec = error else { throw error }
+            }
+        }
+    }
+
+    @Test func aStillPictureLastsAsLongAsItsSourceSays() throws {
+        let encoder = try VideoEncoder(settings: .init(
+            codec: .png, width: 32, height: 32, pixelFormat: PixelFormat(ffmpegName: "rgb24")!, timescale: 1, color: ColorInfo(range: .full)
+        ))
+        let picture = PixelBuffer(width: 32, height: 32, format: PixelFormat(ffmpegName: "rgb24")!, color: ColorInfo(range: .full))
+        let data = try #require(try (encoder.encode(picture, presentationTime: .zero) + encoder.finish()).first?.data)
+        let timeline = try MediaReader(source: MediaSource.data(data).showing(for: .frame(45))).timeline
+        #expect(timeline.duration == .frame(45))
+        let (source, _) = try export(timeline)
+        #expect(abs(try MediaReader(source: source).duration.seconds - 1.5) < 0.001)
+        // It plays for as long too, either way.
+        let clock = ManualClock()
+        let player = try Player(source: MediaSource.data(data).showing(for: .frame(45)), clock: clock)
+        player.play()
+        clock.now = .frame(44)
+        #expect(try player.update() != nil && player.state == .playing)
+        clock.now = .frame(46)
+        #expect(try player.update() != nil && player.state == .ended)
+        try player.setRate(-1)
+        player.play()
+        clock.now = .frame(60)
+        #expect(try player.update() != nil && player.state == .playing)
+    }
+
     @Test func nothingMakesNothing() throws {
         let writer = try MediaWriter(inMemory: "mov")
         let exporter = TimelineExporter(MediaTimeline())
