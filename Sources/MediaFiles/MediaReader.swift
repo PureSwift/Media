@@ -8,7 +8,11 @@ import MediaCore
 ///
 /// `nextSample` reads the selected tracks' samples in the order the file
 /// interleaves them, which is decode order within each track. Each sample's
-/// bytes are libavformat's packet, wrapped, not copied. A reader is for one
+/// bytes are libavformat's packet, wrapped, not copied.
+///
+/// A picture's file (JPEG, PNG, TIFF, BMP, GIF) is one track. One of a
+/// single picture (`isStill`) has one sample, at zero, which lasts as long
+/// as the source says (`MediaSource.showing(for:)`). A reader is for one
 /// thread at a time.
 public final class MediaReader {
 
@@ -91,11 +95,11 @@ public final class MediaReader {
     public var url: String { source.name }
 
     /// The tracks this library can describe, in the file's order.
-    public let tracks: [Track]
+    public private(set) var tracks: [Track]
 
     /// How long the file lasts; invalid when it doesn't say, as a live
     /// stream doesn't.
-    public let duration: MediaTime
+    public private(set) var duration: MediaTime
 
     /// What the file says of itself.
     public let tags: [MediaTag]
@@ -108,6 +112,9 @@ public final class MediaReader {
 
     /// When it was made, since 1970 began in UTC.
     public let creationTime: MediaTime?
+
+    /// Whether it's a still picture: a file of one, by itself.
+    public var isStill: Bool { still != nil }
 
     /// What libavformat reads through, for a source that isn't a URL.
     private let stream: SourceStream?
@@ -123,6 +130,16 @@ public final class MediaReader {
     /// scale: the encoder's priming, where the file tells of it apart from
     /// its timestamps, so that its sound starts at zero.
     private var priming: [Int: Int64] = [:]
+
+    /// Read when it was opened, and not yet by `nextSample`.
+    private var pending: [UnsafeMutablePointer<AVPacket>] = []
+
+    /// A still picture's one packet, and whether it was read.
+    private var still: UnsafeMutablePointer<AVPacket>?
+    private var stillWasRead = false
+
+    /// The palettes the file has given last, by track.
+    private var palettes: [Int: [UInt32]] = [:]
 
     /// Opens and probes a file or stream: a path, or a URL in any protocol
     /// FFmpeg has (file, http, https, hls…).
@@ -183,7 +200,10 @@ public final class MediaReader {
             var frameRate = 0.0
             switch format {
             case .video:
-                let rate = stream.pointee.avg_frame_rate
+                var rate = stream.pointee.avg_frame_rate
+                // A raw DV file's average is its time base: the rate its
+                // times are in, instead.
+                if rate.den > 0, rate.num / rate.den > 1000 { rate = stream.pointee.r_frame_rate }
                 if rate.num > 0, rate.den > 0 { frameRate = Double(rate.num) / Double(rate.den) }
             case .audio(let audio):
                 if audio.framesPerPacket > 0 { frameRate = audio.sampleRate / Double(audio.framesPerPacket) }
@@ -233,6 +253,8 @@ public final class MediaReader {
                 tags: box?.tags ?? MediaTag.tags(in: stream.pointee.metadata, keySpace: keySpace)
             ))
         }
+        let artworkTags = (boxes?.tags ?? []).compactMap { MediaArtwork($0) }
+        artwork += artworkTags.filter { !artwork.contains($0) }
         self.source = source
         self.stream = byteStream
         self.tags = boxes?.tags ?? MediaTag.tags(in: context.pointee.metadata, keySpace: keySpace)
@@ -265,9 +287,77 @@ public final class MediaReader {
         for index in 0..<Int(context.pointee.nb_streams) where !described.contains(index) {
             context.pointee.streams[index]?.pointee.discard = AVDISCARD_ALL
         }
+        try findPalettes()
+        try findStill(in: container)
+    }
+
+    /// Reads on to the first sample of each track whose pictures are of a
+    /// palette's colors, which has the palette, so that their formats do.
+    private func findPalettes() throws {
+        func needsPalette(_ track: Track) -> Bool {
+            guard case .video(let video) = track.format, let bits = video.bitsPerPixel else { return false }
+            return 1...8 ~= bits || 33...40 ~= bits
+        }
+        var needed = Set(tracks.filter(needsPalette).map(\.id))
+        while !needed.isEmpty, pending.count < 256, let read = try readPacket() {
+            pending.append(read)
+            let index = Int(read.pointee.stream_index)
+            guard needed.remove(index) != nil, let palette = cffmpeg_format_packet_palette(read),
+                  let place = tracks.firstIndex(where: { $0.id == index }), case .video(var video) = tracks[place].format else { continue }
+            video.palette = Array(UnsafeBufferPointer(start: palette, count: 256))
+            palettes[index] = video.palette
+            tracks[place].format = .video(video)
+        }
+    }
+
+    /// Finds whether a picture's file has only the one, and how long it
+    /// lasts then.
+    private func findStill(in container: String) throws {
+        guard container.hasSuffix("_pipe") || ["image2", "gif", "apng"].contains(container), tracks.count == 1,
+              tracks[0].format.mediaType == .video, let context, context.pointee.nb_streams == 1 else { return }
+        while pending.count < 2, let read = try readPacket() { pending.append(read) }
+        guard pending.count == 1 else { return }
+        let picture = pending.removeFirst()
+        still = picture
+        (picture.pointee.pts, picture.pointee.dts) = (0, 0)
+        cffmpeg_format_packet_set_key(picture, 1)
+        let timeBase = context.pointee.streams[tracks[0].id]?.pointee.time_base ?? AVRational(num: 1, den: 25)
+        var length = MediaTime(timestamp: picture.pointee.duration, timeBase: timeBase)
+        if let asked = source.stillDuration, asked.isNumeric, asked > .zero {
+            length = asked
+            tracks[0].timescale = asked.timescale
+        } else if length <= .zero {
+            length = MediaTime(value: 1, timescale: 25)
+        }
+        tracks[0].duration = length
+        tracks[0].sampleCount = 1
+        tracks[0].frameRate = 0
+        duration = length
+    }
+
+    /// The next packet of the file, by itself; nil at its end.
+    private func readPacket() throws -> UnsafeMutablePointer<AVPacket>? {
+        guard let context, let made = av_packet_alloc() else { return nil }
+        let read = av_read_frame(context, made)
+        guard read < 0 else { return made }
+        var owned: UnsafeMutablePointer<AVPacket>? = made
+        av_packet_free(&owned)
+        if let failure = stream?.failure { throw failure }
+        // One that can't be read is the next sample's to throw.
+        return nil
+    }
+
+    private func dropPending() {
+        for packet in pending {
+            var owned: UnsafeMutablePointer<AVPacket>? = packet
+            av_packet_free(&owned)
+        }
+        pending = []
     }
 
     deinit {
+        dropPending()
+        av_packet_free(&still)
         avformat_close_input(&context)
         var packet: UnsafeMutablePointer<AVPacket>? = packet
         av_packet_free(&packet)
@@ -313,7 +403,19 @@ public final class MediaReader {
     public func nextSample() throws -> (track: Int, sample: SampleBuffer)? {
         guard let context else { return nil }
         while true {
-            let read = av_read_frame(context, packet)
+            let read: Int32
+            if let still {
+                guard !stillWasRead else { return nil }
+                stillWasRead = true
+                read = av_packet_ref(packet, still)
+            } else if !pending.isEmpty {
+                var next: UnsafeMutablePointer<AVPacket>? = pending.removeFirst()
+                av_packet_move_ref(packet, next)
+                av_packet_free(&next)
+                read = 0
+            } else {
+                read = av_read_frame(context, packet)
+            }
             // Of a source that failed, libavformat may say that it ended.
             if read < 0, let failure = stream?.failure { throw failure }
             if read == cffmpeg_format_error_eof() { return nil }
@@ -337,7 +439,21 @@ public final class MediaReader {
         var flags: SampleFlags = []
         if cffmpeg_format_packet_is_key(packet) != 0 { flags.insert(.sync) }
         if cffmpeg_format_packet_is_discarded(packet) != 0 { flags.insert(.doNotDisplay) }
-        let timing = SampleTiming(
+        var format = track.format
+        if case .video(var video) = format, video.bitsPerPixel != nil {
+            // It may change along the track.
+            if let palette = cffmpeg_format_packet_palette(packet) {
+                palettes[track.id] = Array(UnsafeBufferPointer(start: palette, count: 256))
+            }
+            if let palette = palettes[track.id], palette != video.palette {
+                video.palette = palette
+                format = .video(video)
+            }
+        }
+        // A still's at zero, in the scale of how long it lasts, which a
+        // decoder then keeps exactly.
+        let zero = MediaTime(value: 0, timescale: track.duration.isNumeric ? track.duration.timescale : 1)
+        let timing = still != nil ? SampleTiming(presentationTime: zero, decodeTime: zero, duration: track.duration) : SampleTiming(
             presentationTime: MediaTime(timestamp: packet.pointee.pts, timeBase: timeBase),
             decodeTime: MediaTime(timestamp: packet.pointee.dts, timeBase: timeBase),
             duration: packet.pointee.duration > 0 ? MediaTime(timestamp: packet.pointee.duration, timeBase: timeBase) : .invalid
@@ -355,15 +471,20 @@ public final class MediaReader {
             bytes = BlockBuffer()
             av_packet_unref(packet)
         }
-        return SampleBuffer(data: bytes, format: track.format, timing: timing, flags: flags)
+        return SampleBuffer(data: bytes, format: format, timing: timing, flags: flags)
     }
 
     /// Moves to the keyframe at or before `time`, so that the samples read
     /// next decode from there.
     public func seek(to time: MediaTime) throws {
         guard let context, time.isNumeric else { return }
+        guard still == nil else {
+            stillWasRead = false
+            return
+        }
         let timestamp = time.timestamp(in: AVRational(num: 1, den: Int32(AV_TIME_BASE)))
         try check(av_seek_frame(context, -1, timestamp, cffmpeg_format_seek_backward()))
+        dropPending()
     }
 }
 

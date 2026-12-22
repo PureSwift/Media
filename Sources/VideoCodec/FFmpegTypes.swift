@@ -4,24 +4,61 @@ import PixelBuffers
 
 // Media's codecs, pixel formats and color as FFmpeg's, and back.
 
+/// The codes uncompressed video has for its pixels in most files, such as
+/// `I420`, and the pixels each is for.
+private let rawTags: [CodecType: AVPixelFormat] = {
+    var tags: [CodecType: AVPixelFormat] = [:]
+    var descriptor = av_pix_fmt_desc_next(nil)
+    while let found = descriptor {
+        let format = av_pix_fmt_desc_get_id(found)
+        // Its first character is the low byte.
+        let tag = avcodec_pix_fmt_to_codec_tag(format).byteSwapped
+        if tag != 0 { tags[CodecType(rawValue: FourCharacterCode(rawValue: tag))] = format }
+        descriptor = av_pix_fmt_desc_next(found)
+    }
+    return tags
+}()
+
 extension CodecType {
 
-    /// libavcodec's codec for this one.
+    /// What's known of this codec; uncompressed video's, for a code that
+    /// says how its pixels are.
+    var entry: CodecEntry? {
+        CodecEntry.entry(for: self) ?? (rawTags[self] != nil ? CodecEntry.entry(for: .rawVideo) : nil)
+    }
+
+    /// libavcodec's codec for this one, if it's for pictures.
     var codecID: AVCodecID? {
+        guard let entry, let descriptor = avcodec_descriptor_get_by_name(entry.ffmpegName),
+              descriptor.pointee.type == AVMEDIA_TYPE_VIDEO else { return nil }
+        return descriptor.pointee.id
+    }
+
+    /// Whether it's of pictures as they are, not compressed.
+    package var isUncompressedVideo: Bool {
+        guard let entry else { return false }
+        return ["rawvideo", "v210", "r210"].contains(entry.ffmpegName)
+    }
+
+    /// The code as libavcodec has it: its first character the low byte.
+    var codecTag: UInt32 { rawValue.rawValue.byteSwapped }
+
+    /// The pixels uncompressed video with this code has, where the code
+    /// alone says.
+    var rawPixelFormat: PixelFormat? {
+        rawTags[self].flatMap { PixelFormat(ffmpeg: $0) }
+    }
+
+    /// The profile libavcodec knows a kind of ProRes by; nil for any other
+    /// codec.
+    var proResProfile: Int32? {
         switch self {
-        case .h264, "avc3": AV_CODEC_ID_H264
-        case .hevc, "hev1": AV_CODEC_ID_HEVC
-        case .av1: AV_CODEC_ID_AV1
-        case .vp8: AV_CODEC_ID_VP8
-        case .vp9: AV_CODEC_ID_VP9
-        case .mpeg4Video: AV_CODEC_ID_MPEG4
-        case .mpeg2Video: AV_CODEC_ID_MPEG2VIDEO
-        case .mpeg1Video: AV_CODEC_ID_MPEG1VIDEO
-        case .h263, "s263": AV_CODEC_ID_H263
-        case .vc1, "WVC1": AV_CODEC_ID_VC1
-        case .theora: AV_CODEC_ID_THEORA
-        case .jpeg: AV_CODEC_ID_MJPEG
-        case .proRes422: AV_CODEC_ID_PRORES
+        case .proRes422Proxy: AV_PROFILE_PRORES_PROXY
+        case .proRes422LT: AV_PROFILE_PRORES_LT
+        case .proRes422: AV_PROFILE_PRORES_STANDARD
+        case .proRes422HQ: AV_PROFILE_PRORES_HQ
+        case .proRes4444: AV_PROFILE_PRORES_4444
+        case .proRes4444XQ: AV_PROFILE_PRORES_XQ
         default: nil
         }
     }

@@ -20,8 +20,10 @@ import VideoCodec
 ///   QuickTime file's time codes.
 ///
 /// Encoded again, pictures are scaled to one size, black where the track is
-/// empty, and sound has its track's volume. Tracks with nothing in them
-/// aren't written.
+/// empty, and sound has its track's volume. They're encoded for the first
+/// source's rate, and in the pixels the codec takes that are nearest its
+/// own: `.proRes4444`, PNG, TIFF and Animation keep alpha. Tracks with
+/// nothing in them aren't written.
 ///
 /// Make a `MediaWriter`, give it tags and chapters, which this doesn't write,
 /// and either `write(to:)` it all, or `addTracks(to:)` it and call
@@ -457,17 +459,36 @@ private final class PictureFeed: TrackFeed {
             segment.exactRate > .zero
                 ? [segment.start.denominator, (ExactTime(1, Int128(first.timescale)) / segment.exactRate).denominator] : [segment.start.denominator]
         }
+        let reader = try TimelineReader(MediaTimeline())
+        self.reader = reader
+        let start = track.segments.first { $0.content != .empty }
+        // Pictures a second, as fast as the first segment plays them.
+        let frameRate = first.frameRate * (start?.rate ?? 1)
         var encoder: VideoEncoder?
         var failure: (any Error)?
         for codec in options.videoCodec.map({ [$0] }) ?? [video.codec, .h264, .mpeg4Video] where encoder == nil {
-            do {
-                encoder = try VideoEncoder(settings: VideoEncoder.Settings(
-                    // MPEG-4 counts time in 16 bits.
-                    codec: codec, width: width, height: height, timescale: commonScale(scales, limit: codec == .mpeg4Video ? 65535 : 1_000_000),
-                    color: video.color, bitRate: options.videoBitRate ?? (codec == .h264 || codec == .hevc ? nil : first.bitRate)
-                ))
-            } catch {
-                failure = failure ?? error
+            // The nearest the source's, unless I420 does, or any other: a
+            // codec may take some only at certain sizes, as DV does.
+            var pixelFormats = VideoEncoder.pixelFormats(for: codec)
+            if pixelFormats.isEmpty || pixelFormats.contains(.i420) {
+                pixelFormats.removeAll { $0 == .i420 }
+                pixelFormats.insert(.i420, at: 0)
+            } else {
+                let source = try start.flatMap { try reader.picture(at: $0.start, in: track)?.image as? PixelBuffer }
+                if let nearest = VideoEncoder.pixelFormat(for: codec, nearest: source?.format ?? .i420) { pixelFormats.insert(nearest, at: 0) }
+            }
+            for pixelFormat in pixelFormats where encoder == nil {
+                do {
+                    encoder = try VideoEncoder(settings: VideoEncoder.Settings(
+                        // MPEG-4 counts time in 16 bits.
+                        codec: codec, width: width, height: height, pixelFormat: pixelFormat,
+                        timescale: commonScale(scales, limit: codec == .mpeg4Video ? 65535 : 1_000_000), color: video.color,
+                        bitRate: options.videoBitRate ?? (codec == .h264 || codec == .hevc ? nil : first.bitRate),
+                        frameRate: frameRate > 0 ? frameRate : nil
+                    ))
+                } catch {
+                    failure = failure ?? error
+                }
             }
         }
         guard let encoder else { throw failure ?? MediaFilesError.unsupportedFormat("\(video.codec)") }
@@ -476,14 +497,14 @@ private final class PictureFeed: TrackFeed {
         var format = encoder.format
         if options.width == nil, options.height == nil { format.pixelAspectRatio = video.pixelAspectRatio }
         self.format = .video(format)
-        converter = try PixelConverter(to: .i420, width: width, height: height)
+        converter = try PixelConverter(to: encoder.settings.pixelFormat, width: width, height: height)
         // Black, in the source's range.
-        blank = PixelBuffer(width: width, height: height, format: .i420, color: video.color)
+        let blank = PixelBuffer(width: width, height: height, format: .i420, color: video.color)
         for plane in 0..<3 {
             let value: UInt8 = plane > 0 ? 128 : video.color.range == .full ? 0 : 16
             blank.withMutablePlane(plane) { bytes in for index in bytes.indices { bytes[index] = value } }
         }
-        reader = try TimelineReader(MediaTimeline())
+        self.blank = encoder.settings.pixelFormat == .i420 ? blank : try converter.convert(blank)
     }
 
     func next() throws -> [SampleBuffer]? {
@@ -503,7 +524,7 @@ private final class PictureFeed: TrackFeed {
         ends[shown] = until
         let pixels: PixelBuffer
         if let source = picture?.image as? PixelBuffer {
-            let isReady = source.format == .i420 && source.width == encoder.settings.width && source.height == encoder.settings.height && source.isInMemory
+            let isReady = source.format == encoder.settings.pixelFormat && source.width == encoder.settings.width && source.height == encoder.settings.height && source.isInMemory
             pixels = isReady ? source : try converter.convert(source)
         } else {
             pixels = blank

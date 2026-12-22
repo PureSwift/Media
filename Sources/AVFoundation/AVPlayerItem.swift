@@ -172,7 +172,7 @@ public class AVPlayerItem: NSObject, @unchecked Sendable {
 
     // MARK: What can be played
 
-    /// Whether it plays backward: once it's ready, it does, without sound.
+    /// Whether it plays backward: once it's ready, it does.
     public var canPlayReverse: Bool { isReady }
 
     /// Whether it plays faster than its own rate.

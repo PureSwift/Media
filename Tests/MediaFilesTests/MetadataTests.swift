@@ -1,3 +1,4 @@
+import Foundation
 import MediaCore
 import MediaFiles
 import PixelBuffers
@@ -301,9 +302,57 @@ final class SlowSource: ByteSource, @unchecked Sendable {
         #expect(reader.timeline.tracks.count == 1)
     }
 
+    /// A QuickTime file's is metadata, which is added once the rest is
+    /// written: with other tags or none, in memory or in a file.
+    @Test func writesArtworkAsQuickTimeMetadata() throws {
+        let picture = MediaArtwork(data: BlockBuffer(bytes: png), mimeType: "image/png")
+        let title = MediaTag(key: "com.apple.quicktime.title", keySpace: .quickTimeMetadata, value: .text("Title"))
+        for tags in [[], [title], [MediaTag(key: "title", value: .text("Plain"))]] {
+            let reader = try read(movie("mov") {
+                try $0.setArtwork([picture])
+                try $0.setTags(tags)
+            })
+            #expect(reader.artwork == [picture])
+            // It may be a track too, as in other files.
+            let track = try #require(reader.tracks.first { !$0.disposition.contains(.attachedPicture) })
+            #expect(reader.timeline.tracks.count == 1)
+            for tag in tags { #expect(reader.tags.contains { $0.text == tag.text && $0.name == "title" }) }
+            #expect(reader.tags.contains { $0.key == "com.apple.quicktime.artwork" && $0.value == .data(picture.data.bytes) })
+            var count = 0
+            while let (id, _) = try reader.nextSample() { count += id == track.id ? 1 : 0 }
+            #expect(count == 10)
+        }
+    }
+
+    // MARK: Volume
+
+    @Test(arguments: ["mov", "mp4"]) func writesHowLoudTracksAre(container: String) throws {
+        let format = AudioFormat.linearPCM(sampleRate: 8000, channelLayout: .mono, layout: PCMLayout(sampleType: .signedInteger, bitsPerSample: 16, isBigEndian: true))
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("MetadataTests-\(UUID().uuidString).\(container)").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        for writer in [try MediaWriter(inMemory: container), try MediaWriter(url: path)] {
+            // The second has nothing in it, so the file hasn't it.
+            let volumes = [0.5, 0.75, nil, 1.5, 0]
+            for volume in volumes { try writer.addTrack(.audio(format), timescale: 8000, options: .init(volume: volume)) }
+            for track in [0, 2, 3, 4] {
+                try writer.write(SampleBuffer(
+                    content: .data(BlockBuffer(bytes: [UInt8](repeating: UInt8(track), count: 1600))), format: .audio(format),
+                    timing: SampleTiming(presentationTime: .zero, duration: MediaTime(value: 1, timescale: 10)), sampleCount: 800, flags: .sync
+                ), to: track)
+            }
+            try writer.finish()
+            let reader = try writer.data.map { try read($0) } ?? MediaReader(url: path)
+            #expect(reader.tracks.map(\.volume) == [0.5, 1, 1.5, 0])
+            // The samples are where they were.
+            while let (track, sample) = try reader.nextSample() {
+                #expect(sample.data?.bytes.first == [0, 2, 3, 4][track])
+            }
+        }
+    }
+
     @Test func refusesArtworkWithNoPlace() throws {
         let picture = MediaArtwork(data: BlockBuffer(bytes: png), mimeType: "image/png")
-        #expect(throws: MediaFilesError.unsupportedFormat("artwork in mov")) { try self.movie("mov") { try $0.setArtwork([picture]) } }
+        #expect(throws: MediaFilesError.unsupportedFormat("artwork in mpegts")) { try self.movie("mpegts") { try $0.setArtwork([picture]) } }
         #expect(throws: MediaFilesError.unsupportedFormat("artwork in text/plain")) {
             try self.movie("mp4") { try $0.setArtwork([MediaArtwork(data: picture.data, mimeType: "text/plain")]) }
         }

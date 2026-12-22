@@ -140,6 +140,19 @@ public struct MediaArtwork: Equatable, Sendable {
         (AV_CODEC_ID_TIFF, "image/tiff"),
     ]
 
+    /// Artwork a QuickTime file has as metadata: JPEG or PNG, as its first
+    /// bytes say; nil for a tag that isn't that.
+    init?(_ tag: MediaTag) {
+        guard tag.keySpace == .quickTimeMetadata, tag.key == MovieEdits.artworkKey, case .data(let bytes) = tag.value else { return nil }
+        if bytes.starts(with: [0xFF, 0xD8]) {
+            self.init(data: BlockBuffer(bytes: bytes), mimeType: "image/jpeg")
+        } else if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
+            self.init(data: BlockBuffer(bytes: bytes), mimeType: "image/png")
+        } else {
+            return nil
+        }
+    }
+
     static func mimeType(of codec: AVCodecID) -> String {
         codecs.first { $0.0 == codec }?.1 ?? "application/octet-stream"
     }

@@ -121,10 +121,17 @@ import Testing
         #expect(abs(output.queued.seconds - 1.0 / 6) < 0.04)
         output.play(MediaTime(value: 1, timescale: 10))
         #expect(abs(player.currentTime.seconds - 0.2) < 0.01)
+        // Backward, with its sound, from there.
+        let forward = try TimelineReader(timeline(sound: true)).sound(from: .zero, frameCount: 1600)
         try player.setRate(-1)
         #expect(output.enqueued.isEmpty)
         _ = try player.update()
-        #expect(output.enqueued.isEmpty)
+        let heard = output.enqueued.flatMap { TestMovie.numbers($0) }
+        let frames = Int((player.currentTime.seconds * 8000).rounded())
+        #expect(abs(heard.count - frames) <= 1 && abs(frames - 1600) <= 80)
+        #expect(Array(heard.reversed().prefix(1500)) == Array(TestMovie.numbers(forward).prefix(1500)))
+        output.play(MediaTime(value: 1, timescale: 10))
+        #expect(abs(player.currentTime.seconds - 0.1) < 0.01)
     }
 
     @Test func playsFromMemory() throws {

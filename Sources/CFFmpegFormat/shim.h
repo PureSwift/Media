@@ -13,6 +13,7 @@
 #include <libavutil/mathematics.h>
 #include <libavutil/mem.h>
 #include <libavutil/parseutils.h>
+#include <libavutil/pixdesc.h>
 #include <string.h>
 
 static inline int cffmpeg_format_error_again(void) { return AVERROR(EAGAIN); }
@@ -45,6 +46,22 @@ static inline int cffmpeg_format_wants_global_header(const AVOutputFormat *forma
 
 /// AVIO_FLAG_WRITE.
 static inline int cffmpeg_format_write_flag(void) { return AVIO_FLAG_WRITE; }
+
+/// A packet's palette, of 256 colors, each 0xAARRGGBB, or NULL.
+static inline const uint32_t *cffmpeg_format_packet_palette(const AVPacket *packet) {
+    size_t size = 0;
+    const uint8_t *data = av_packet_get_side_data(packet, AV_PKT_DATA_PALETTE, &size);
+    return data && size >= 256 * sizeof(uint32_t) ? (const uint32_t *)data : NULL;
+}
+
+/// Gives a packet a palette of 256 colors, each 0xAARRGGBB, black after
+/// those given.
+static inline int cffmpeg_format_packet_set_palette(AVPacket *packet, const uint32_t *colors, int count) {
+    uint32_t *palette = (uint32_t *)av_packet_new_side_data(packet, AV_PKT_DATA_PALETTE, 256 * sizeof(uint32_t));
+    if (!palette) return AVERROR(ENOMEM);
+    for (int index = 0; index < 256; index++) palette[index] = index < count ? colors[index] : 0xFF000000;
+    return 0;
+}
 
 static inline int cffmpeg_format_error_io(void) { return AVERROR(EIO); }
 

@@ -91,7 +91,14 @@ struct TestMovie {
 
     /// Which picture one is, by its shade; -1 for black, and nil for none.
     static func number(_ picture: SampleBuffer?) -> Int? {
-        guard let pixels = picture?.image as? PixelBuffer else { return nil }
+        guard var pixels = picture?.image as? PixelBuffer else { return nil }
+        if pixels.format != .i420 {
+            // As it was written, whatever codec it's been in.
+            let color = ColorInfo.bt709
+            let shown = PixelBuffer(width: pixels.width, height: pixels.height, format: .i420, color: color)
+            guard let converter = try? PixelConverter(to: .i420), (try? converter.convert(pixels, into: shown)) != nil else { return nil }
+            pixels = shown
+        }
         let luma = pixels.withPlane(0) { Int($0[pixels.planes[0].bytesPerRow * (pixels.height * 3 / 4) + pixels.width * 3 / 4]) }
         return luma < 24 ? -1 : Int((Double(luma - 30) / 6).rounded())
     }

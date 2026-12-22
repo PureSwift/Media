@@ -3,7 +3,7 @@ import Foundation
 import MediaCore
 import Testing
 
-/// Sound made faster and slower, with its pitch kept.
+/// Sound made faster and slower, with its pitch kept, or not.
 @Suite struct AudioTempoTests {
 
     private let sampleRate = 48_000
@@ -18,8 +18,8 @@ import Testing
 
     /// The sound through a tempo, given a little at a time: the first
     /// channel of what comes out.
-    private func stretched(_ samples: [Float], rate: Double) throws -> [Float] {
-        let tempo = try AudioTempo(sampleRate: sampleRate, channelCount: 2, rate: rate)
+    private func stretched(_ samples: [Float], rate: Double, preservesPitch: Bool = true) throws -> [Float] {
+        let tempo = try AudioTempo(sampleRate: sampleRate, channelCount: 2, rate: rate, preservesPitch: preservesPitch)
         var output: [UInt8] = []
         for start in stride(from: 0, to: samples.count, by: 2048) {
             let chunk = samples[start..<min(start + 2048, samples.count)]
@@ -51,6 +51,16 @@ import Testing
         // As loud as it was, about.
         let peak = output[(output.count / 4)..<(output.count * 3 / 4)].map(abs).max() ?? 0
         #expect(peak > 0.3 && peak < 0.7, "a peak of \(peak) at \(rate)")
+    }
+
+    @Test(arguments: [0.0625, 0.25, 0.5, 0.75, 1, 1.5, 2, 4, 16]) func thePitchGoesWithTheRateWhereAsked(_ rate: Double) throws {
+        let output = try stretched(sine(seconds: 2), rate: rate, preservesPitch: false)
+        let seconds = Double(output.count) / Double(sampleRate)
+        #expect(abs(seconds - 2 / rate) < 0.01 * 2 / rate, "\(seconds) seconds at \(rate)")
+        let pitch = frequency(of: output)
+        #expect(abs(pitch - 440 * rate) < 440 * rate * 0.03, "\(pitch) Hz at \(rate)")
+        let peak = output[(output.count / 4)..<(output.count * 3 / 4)].map(abs).max() ?? 0
+        #expect(peak > 0.4 && peak < 0.6, "a peak of \(peak) at \(rate)")
     }
 
     @Test func ratesItCannotPlayAreRefused() {

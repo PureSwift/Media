@@ -4,8 +4,9 @@ import MediaCore
 
 /// Decodes coded audio, such as AAC or Opus, to linear PCM, on libavcodec,
 /// converted by libswresample to the layout, rate and channels asked for.
-/// Linear PCM decodes too, in any interleaved layout, 24-bit and
-/// big-endian included, which converts it.
+/// Linear PCM decodes too, in any interleaved layout, and those of a plane
+/// a channel libavcodec has, 24-bit and big-endian included, which
+/// converts it.
 ///
 /// Give it a track's samples in decode order; each `decode` returns the PCM
 /// that became ready, as sample buffers of `sampleCount` frames each. After
@@ -99,6 +100,8 @@ public final class AudioDecoder {
             av_channel_layout_uninit(&context.pointee.ch_layout)
             av_channel_layout_default(&context.pointee.ch_layout, Int32(clamping: format.channelCount))
         }
+        context.pointee.block_align = Int32(clamping: format.bytesPerPacket)
+        context.pointee.bits_per_coded_sample = Int32(clamping: format.bitsPerCodedSample)
         context.pointee.pkt_timebase = AVRational(num: 1, den: timescale)
         if !format.magicCookie.isEmpty {
             // libavcodec reads past the end: the padding is zeroed.

@@ -10,6 +10,7 @@ import PackageDescription
 /// - `PixelBuffers`: images in memory or in shared GPU buffers, in packed
 ///   and planar pixel formats, with their color, and pools that reuse them.
 ///   Depends on `MediaCore` only.
+/// - `MediaLog`: how much FFmpeg logs, and where, for all that use it.
 /// - `VideoCodec`: decoding coded video to pixel buffers and encoding pixel
 ///   buffers, on FFmpeg's libavcodec (`CFFmpeg`), and converting them between
 ///   formats and sizes, on libswscale (`CFFmpegScale`).
@@ -40,6 +41,7 @@ let package = Package(
         .library(name: "MIDI", targets: ["MIDI"]),
         .library(name: "MediaCore", targets: ["MediaCore"]),
         .library(name: "PixelBuffers", targets: ["PixelBuffers"]),
+        .library(name: "MediaLog", targets: ["MediaLog"]),
         .library(name: "VideoCodec", targets: ["VideoCodec"]),
         .library(name: "AudioCodec", targets: ["AudioCodec"]),
         .library(name: "MediaFiles", targets: ["MediaFiles"]),
@@ -60,6 +62,7 @@ let package = Package(
             pkgConfig: "libavcodec",
             providers: [.apt(["libavcodec-dev", "libavutil-dev"]), .brew(["ffmpeg"])]
         ),
+        .target(name: "MediaLog", dependencies: ["CFFmpeg"]),
         // FFmpeg's libswscale, from the system.
         .systemLibrary(
             name: "CFFmpegScale",
@@ -92,9 +95,10 @@ let package = Package(
         .target(name: "MediaSDL", dependencies: ["MediaCore", "MediaPlayback", .product(name: "SDL3Swift", package: "SDL")]),
         .testTarget(name: "MediaCoreTests", dependencies: ["MediaCore"]),
         .testTarget(name: "PixelBuffersTests", dependencies: ["PixelBuffers"]),
+        .testTarget(name: "MediaLogTests", dependencies: ["MediaLog", "VideoCodec"]),
         .testTarget(name: "VideoCodecTests", dependencies: ["VideoCodec"]),
         .testTarget(name: "AudioCodecTests", dependencies: ["AudioCodec"]),
-        .testTarget(name: "MediaFilesTests", dependencies: ["MediaFiles", "VideoCodec"]),
+        .testTarget(name: "MediaFilesTests", dependencies: ["MediaFiles", "VideoCodec", "AudioCodec"]),
         .testTarget(name: "MediaSDLTests", dependencies: ["MediaSDL", "MediaPlayback", "MediaFiles"]),
         .testTarget(name: "MediaPlaybackTests", dependencies: ["MediaPlayback", "MediaFiles", "VideoCodec", "AudioCodec", "PixelBuffers"]),
         // What a player does, by Apple's AVFoundation on its platforms and

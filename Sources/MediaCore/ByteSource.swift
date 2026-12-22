@@ -18,7 +18,7 @@ public protocol ByteSource: AnyObject, Sendable {
 /// Where a file's bytes come from: a path or a URL, or a `ByteSource`.
 ///
 /// Two are equal when they have the same URL, or the same `ByteSource`, not
-/// one with the same bytes.
+/// one with the same bytes, and the same `stillDuration`.
 public struct MediaSource: Hashable, Sendable {
 
     package enum Storage: Sendable {
@@ -31,6 +31,11 @@ public struct MediaSource: Hashable, Sendable {
     /// The path or URL, or what the bytes were named, empty by default. The
     /// name's extension is a hint to what they are, no more.
     public let name: String
+
+    /// How long it lasts, where it's a still picture: a file of one, such as
+    /// a JPEG or PNG. Nil leaves it to the file, and FFmpeg gives those that
+    /// don't say a twenty-fifth of a second. Any other file isn't changed.
+    public var stillDuration: MediaTime?
 
     /// The bytes `source` has.
     public init(_ source: any ByteSource, name: String = "") {
@@ -54,8 +59,16 @@ public struct MediaSource: Hashable, Sendable {
         MediaSource(MemoryByteSource(data), name: name)
     }
 
+    /// This source, lasting `duration` where it's a still picture.
+    public func showing(for duration: MediaTime) -> MediaSource {
+        var source = self
+        source.stillDuration = duration
+        return source
+    }
+
     public static func == (lhs: MediaSource, rhs: MediaSource) -> Bool {
-        switch (lhs.storage, rhs.storage) {
+        guard lhs.stillDuration == rhs.stillDuration else { return false }
+        return switch (lhs.storage, rhs.storage) {
         case (.url(let a), .url(let b)): a == b
         case (.bytes(let a), .bytes(let b)): a === b
         default: false
@@ -63,6 +76,7 @@ public struct MediaSource: Hashable, Sendable {
     }
 
     public func hash(into hasher: inout Hasher) {
+        hasher.combine(stillDuration)
         switch storage {
         case .url(let url): hasher.combine(url)
         case .bytes(let source): hasher.combine(ObjectIdentifier(source))

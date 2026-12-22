@@ -35,6 +35,60 @@ import VideoCodec
         return Double(total) / Double(a.width * a.height)
     }
 
+    /// The level an H.264 encoder's sequence parameters say, times ten.
+    private func level(width: Int, height: Int, frameRate: Double?) throws -> UInt8 {
+        let encoder = try VideoEncoder(settings: .init(codec: .h264, width: width, height: height, timescale: 600, frameRate: frameRate))
+        let bytes = encoder.format.configuration
+        // After a start code: the sequence parameters' type, then the
+        // profile, its constraints, and the level.
+        let start = try #require((0..<bytes.count - 6).first { bytes[$0..<$0 + 3].elementsEqual([0, 0, 1]) && bytes[$0 + 3] & 0x1F == 7 })
+        return bytes[start + 6]
+    }
+
+    @Test func anH264LevelIsForTheFrameRate() throws {
+        guard !VideoEncoder.pixelFormats(for: .h264).isEmpty else { return }
+        do {
+            // Else it's for 600 pictures a second, as the timescale says.
+            #expect(try level(width: 1280, height: 720, frameRate: 30) == 31)
+            #expect(try level(width: 1280, height: 720, frameRate: 60) == 32)
+            #expect(try level(width: 1280, height: 720, frameRate: nil) > 50)
+        } catch let error as VideoCodecError {
+            // An encoder on hardware may be busy, or not there.
+            guard case .codec = error else { throw error }
+        }
+    }
+
+    @Test func mpeg2KeepsTheTimesItIsGiven() throws {
+        let encoder = try VideoEncoder(settings: .init(
+            codec: .mpeg2Video, width: 64, height: 48, timescale: 600, allowsReordering: true, frameRate: 30000.0 / 1001
+        ))
+        let times = (0..<9).map { MediaTime(value: $0 * 20, timescale: 600) }
+        var coded: [SampleBuffer] = []
+        for (index, time) in times.enumerated() { coded += try encoder.encode(picture(width: 64, height: 48, frame: index), presentationTime: time) }
+        coded += try encoder.finish()
+        #expect(coded.map(\.presentationTime).sorted() == times)
+        #expect(coded.allSatisfy { $0.timing.effectiveDecodeTime <= $0.presentationTime || !$0.timing.decodeTime.isValid })
+    }
+
+    @Test func tellsWhichPixelsACodecTakes() {
+        #expect(VideoEncoder.pixelFormats(for: .mpeg4Video) == [.i420])
+        #expect(VideoEncoder.pixelFormats(for: .proRes422HQ).map(\.name) == ["yuv422p10le"])
+        #expect(VideoEncoder.pixelFormats(for: .proRes4444).map(\.name) == ["yuva444p10le", "yuv444p10le"])
+        #expect(VideoEncoder.pixelFormat(for: .png, nearest: .bgra8) == .rgba8)
+        #expect(VideoEncoder.pixelFormat(for: .animation, nearest: .rgba8)?.name == "argb")
+        #expect(VideoEncoder.pixelFormats(for: .sorensonVideo3).isEmpty)
+        #expect(["BGRA", "I420", .rawVideo, .uyvy422, .componentVideo, .v210, .r210].allSatisfy { ($0 as CodecType).isUncompressedVideo })
+        #expect([.h264, .png, .animation, "what"].allSatisfy { !($0 as CodecType).isUncompressedVideo })
+        #expect(VideoEncoder.pixelFormat(for: "what", nearest: .i420) == nil)
+    }
+
+    /// Codecs FFmpeg decodes and doesn't encode have a decoder by their
+    /// codes.
+    @Test(arguments: [.sorensonVideo3, .planarRGB, .motionJPEGA, .motionJPEGB, .graphics, .quickDraw, .indeo3, .microsoftVideo1] as [CodecType])
+    func findsDecodersOfOldCodecs(codec: CodecType) throws {
+        _ = try VideoDecoder(format: VideoFormat(codec: codec, width: 16, height: 16))
+    }
+
     /// Encodes `count` pictures and decodes what came out: the source
     /// pictures and the decoded samples.
     private func roundTrip(_ codec: CodecType, count: Int = 10) throws -> (sources: [PixelBuffer], decoded: [SampleBuffer], encoder: VideoEncoder) {

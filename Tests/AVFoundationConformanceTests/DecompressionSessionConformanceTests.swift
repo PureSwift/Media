@@ -381,7 +381,7 @@ import VideoToolbox
         #expect(VTDecompressionSessionWaitForAsynchronousFrames(session) == kVTInvalidSessionErr)
         #expect(VTDecompressionSessionFinishDelayedFrames(session) == kVTInvalidSessionErr)
 
-        for codec: CMVideoCodecType in [0x6162_6364, kCVPixelFormatType_32BGRA] {
+        for codec: CMVideoCodecType in [0x6162_6364, kCVPixelFormatType_32BGRA, kCVPixelFormatType_422YpCbCr8, 0x7632_3130, 0x7261_7720] {
             var description: CMVideoFormatDescription?
             #expect(CMVideoFormatDescriptionCreate(allocator: nil, codecType: codec, width: 64, height: 32, extensions: nil, formatDescriptionOut: &description)
                 == noErr)

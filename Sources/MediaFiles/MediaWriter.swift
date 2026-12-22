@@ -27,13 +27,19 @@ public final class MediaWriter {
         /// How its pictures are placed.
         public var displayMatrix: DisplayMatrix?
 
+        /// How loud its sound is to be, 1 being as it is: MP4 and
+        /// QuickTime files keep it, to a 256th, from none to under 128.
+        public var volume: Double?
+
         public init(
-            language: String? = nil, disposition: TrackDisposition = [], tags: [MediaTag] = [], displayMatrix: DisplayMatrix? = nil
+            language: String? = nil, disposition: TrackDisposition = [], tags: [MediaTag] = [], displayMatrix: DisplayMatrix? = nil,
+            volume: Double? = nil
         ) {
             self.language = language
             self.disposition = disposition
             self.tags = tags
             self.displayMatrix = displayMatrix
+            self.volume = volume
         }
     }
 
@@ -66,6 +72,15 @@ public final class MediaWriter {
 
     /// Each track's last decode timestamp, in its stream's time base.
     private var lastDecodeTimestamps: [Int64?] = []
+
+    /// How loud each track is, where that was said.
+    private var volumes: [Int: Double] = [:]
+
+    /// The tracks samples were written to: a movie has no others.
+    private var written: Set<Int> = []
+
+    /// Each track's palette, as last given to libavformat.
+    private var palettes: [Int: [UInt32]] = [:]
 
     /// A writer for `url`, in the container named or, by default, the one
     /// its extension says.
@@ -130,11 +145,12 @@ public final class MediaWriter {
         set(tags, in: &context.pointee.metadata)
     }
 
-    /// Gives the file artwork, in place of any before: MP4 (not QuickTime),
-    /// MP3, FLAC and Matroska files hold it, as JPEG or PNG.
+    /// Gives the file artwork, in place of any before: MP4, QuickTime,
+    /// MP3, FLAC and Matroska files hold it, as JPEG or PNG. A QuickTime
+    /// file has it as metadata, `com.apple.quicktime.artwork`.
     public func setArtwork(_ artwork: [MediaArtwork]) throws {
         _ = try unstarted()
-        guard artwork.isEmpty || ["mp4", "ipod", "mp3", "flac", "matroska"].contains(container) else {
+        guard artwork.isEmpty || ["mp4", "ipod", "mov", "mp3", "flac", "matroska"].contains(container) else {
             throw MediaFilesError.unsupportedFormat("artwork in \(container)")
         }
         for picture in artwork where picture.codec == nil { throw MediaFilesError.unsupportedFormat("artwork in \(picture.mimeType)") }
@@ -212,6 +228,9 @@ public final class MediaWriter {
             av_dict_set(&stream.pointee.metadata, "language", container == "mov" ? quickTimeLanguage(language) : language, 0)
         }
         stream.pointee.disposition = options.disposition.intersection(.known).subtracting(.attachedPicture).rawValue
+        if isMovie, let volume = options.volume, parameters.pointee.codec_type == AVMEDIA_TYPE_AUDIO, volume.isFinite, volume != 1 {
+            volumes[Int(stream.pointee.index)] = volume
+        }
         timescales.append(timescale)
         lastDecodeTimestamps.append(nil)
         return Int(stream.pointee.index)
@@ -222,7 +241,7 @@ public final class MediaWriter {
         guard let context, !finished else { throw MediaFilesError.finished }
         guard !started else { return context }
         // After the tracks, whose IDs are the streams' numbers.
-        let pictures = try artwork.map { try addArtwork($0, to: context) }
+        let pictures = try (container == "mov" ? [] : artwork).map { try addArtwork($0, to: context) }
         if memory == nil, let format = context.pointee.oformat, cffmpeg_format_needs_file(format) != 0 {
             let opened = avio_open(&context.pointee.pb, url, cffmpeg_format_write_flag())
             guard opened >= 0 else { throw MediaFilesError.cannotOpen(url, message: MediaFilesError.describe(opened)) }
@@ -307,6 +326,11 @@ public final class MediaWriter {
         }
         if decode != cffmpeg_format_no_timestamp() { lastDecodeTimestamps[track] = decode }
         cffmpeg_format_packet_set_key(packet, sample.isSync ? 1 : 0)
+        if case .video(let video)? = sample.format, !video.palette.isEmpty, palettes[track] != video.palette {
+            try check(cffmpeg_format_packet_set_palette(packet, video.palette, Int32(clamping: video.palette.count)))
+            palettes[track] = video.palette
+        }
+        written.insert(track)
         // Interleaved: libavformat orders the tracks' samples, and takes the
         // packet's bytes.
         try check(av_interleaved_write_frame(context, packet))
@@ -319,12 +343,18 @@ public final class MediaWriter {
         let context = try start()
         finished = true
         try check(av_write_trailer(context))
+        // A movie's tracks are those with samples, in order.
+        var edits = MovieEdits(artwork: container == "mov" ? artwork : [])
+        for (place, track) in written.sorted().enumerated() { edits.volumes[place] = volumes[track] }
         if let memory {
             avio_flush(memory.io)
-            data = BlockBuffer(bytes: memory.bytes)
+            var bytes = memory.bytes
             memory.clear()
+            if !edits.isEmpty { try edits.apply(to: &bytes) }
+            data = BlockBuffer(bytes: bytes)
         } else if let format = context.pointee.oformat, cffmpeg_format_needs_file(format) != 0 {
             try check(avio_closep(&context.pointee.pb))
+            if !edits.isEmpty { try edits.apply(toFileAt: url) }
         }
     }
 }

@@ -3,47 +3,30 @@ import MediaCore
 
 // Media's audio codecs and PCM layouts as FFmpeg's, and back.
 
+/// libavcodec's codec of a name, if it's for sound.
+private func audioCodec(named name: String) -> AVCodecID? {
+    guard let descriptor = avcodec_descriptor_get_by_name(name), descriptor.pointee.type == AVMEDIA_TYPE_AUDIO else { return nil }
+    return descriptor.pointee.id
+}
+
 extension CodecType {
 
     /// libavcodec's codec for this audio one.
     var audioCodecID: AVCodecID? {
-        switch self {
-        case .aac: AV_CODEC_ID_AAC
-        case .opus: AV_CODEC_ID_OPUS
-        case .mp3: AV_CODEC_ID_MP3
-        case .mp2: AV_CODEC_ID_MP2
-        case .flac: AV_CODEC_ID_FLAC
-        case .vorbis: AV_CODEC_ID_VORBIS
-        case .ac3: AV_CODEC_ID_AC3
-        case .eac3: AV_CODEC_ID_EAC3
-        case .alac: AV_CODEC_ID_ALAC
-        default: nil
-        }
+        CodecEntry.entry(for: self).flatMap { audioCodec(named: $0.ffmpegName) }
     }
 }
 
 extension AudioFormat {
 
     /// libavcodec's decoder for this audio: its codec's, or for linear PCM,
-    /// the one for its layout, interleaved.
+    /// the one for its layout.
     var decoderCodecID: AVCodecID? {
         guard codec == .linearPCM else { return codec.audioCodecID }
-        guard let pcm, pcm.isInterleaved || channelCount == 1 else { return nil }
-        return switch (pcm.sampleType, pcm.bitsPerSample, pcm.isBigEndian) {
-        case (.unsignedInteger, 8, _): AV_CODEC_ID_PCM_U8
-        case (.signedInteger, 8, _): AV_CODEC_ID_PCM_S8
-        case (.signedInteger, 16, false): AV_CODEC_ID_PCM_S16LE
-        case (.signedInteger, 16, true): AV_CODEC_ID_PCM_S16BE
-        case (.signedInteger, 24, false): AV_CODEC_ID_PCM_S24LE
-        case (.signedInteger, 24, true): AV_CODEC_ID_PCM_S24BE
-        case (.signedInteger, 32, false): AV_CODEC_ID_PCM_S32LE
-        case (.signedInteger, 32, true): AV_CODEC_ID_PCM_S32BE
-        case (.float, 32, false): AV_CODEC_ID_PCM_F32LE
-        case (.float, 32, true): AV_CODEC_ID_PCM_F32BE
-        case (.float, 64, false): AV_CODEC_ID_PCM_F64LE
-        case (.float, 64, true): AV_CODEC_ID_PCM_F64BE
-        default: nil
-        }
+        guard var pcm else { return nil }
+        // One channel is the same either way.
+        if channelCount == 1 { pcm.isInterleaved = true }
+        return audioCodec(named: pcm.ffmpegName)
     }
 }
 
