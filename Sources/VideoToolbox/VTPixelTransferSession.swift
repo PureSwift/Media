@@ -60,14 +60,16 @@ public final class VTPixelTransferSession: @unchecked Sendable {
 
         do {
             let converter = try converter(to: output.format)
-            let into = view(of: output, target, color: output.color)
+            // RGB is made YUV with the matrix its destination says.
+            let outputColor = color(output.color, destinationMatrix)
+            let into = view(of: output, target, color: outputColor)
             if target != whole {
                 // Black bars: black, scaled to the whole picture, under it.
                 let black = PixelBuffer(width: 2, height: 2, format: .bgra8, color: ColorInfo(matrix: destinationMatrix, range: .full))
                 black.withMutablePlane(0) { bytes in
                     for index in stride(from: 0, to: bytes.count, by: 4) { bytes[index + 3] = 255 }
                 }
-                try converter.convert(black, into: view(of: output, whole, color: output.color))
+                try converter.convert(black, into: view(of: output, whole, color: outputColor))
             }
             if input.format.isYUV, output.format.isYUV, sourceMatrix != destinationMatrix {
                 // From one matrix to another, through RGB.
