@@ -3,7 +3,8 @@ import MediaCore
 
 /// Reads a media file or stream's tracks, as sample buffers, on
 /// libavformat: MP4, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV, and the rest
-/// FFmpeg knows, from a path or a URL.
+/// FFmpeg knows, from a path or a URL, or from bytes in memory or anywhere
+/// else (`MediaSource`).
 ///
 /// `nextSample` reads the selected tracks' samples in the order the file
 /// interleaves them, which is decode order within each track. Each sample's
@@ -25,7 +26,8 @@ public final class MediaReader {
         /// How long it lasts; invalid when the file doesn't say.
         public var duration: MediaTime
 
-        /// Its language, as an ISO 639-2 code, when the file names one.
+        /// Its language, as an ISO 639-2 code, when the file names one: the
+        /// terminological one where there are two (`fra`, not `fre`).
         public var language: String?
 
         /// Whether the file marks it as the one to play by default.
@@ -34,10 +36,59 @@ public final class MediaReader {
         /// How many pictures a second it has, on average, or packets of
         /// sound; zero when the file doesn't say.
         public var frameRate: Double = 0
+
+        /// What the file says it's for.
+        public var disposition: TrackDisposition = []
+
+        /// Whether it's to be played at all, as an MP4 or QuickTime file
+        /// says; true for any other, as libavformat doesn't pass on that
+        /// Matroska's has it.
+        public var isEnabled = true
+
+        /// Whether it's the text of another track's chapters, as MP4 and
+        /// QuickTime files keep them, which `chapters` has.
+        public var isChapterTrack = false
+
+        /// When it was made, since 1970 began in UTC, as an MP4 or
+        /// QuickTime file says.
+        public var creationTime: MediaTime?
+
+        /// How its pictures are placed; nil for as they are.
+        public var displayMatrix: DisplayMatrix?
+
+        /// Bits a second, on average; nil when the file doesn't say.
+        public var bitRate: Int?
+
+        /// How many samples it has; nil when the file doesn't say.
+        public var sampleCount: Int?
+
+        /// How loud its sound is to be, 1 being as it is, as an MP4 or
+        /// QuickTime file says; nil for any other, and for no sound.
+        public var volume: Double?
+
+        /// What the file says of it.
+        public var tags: [MediaTag] = []
+
+        /// Its pictures' size as coded, in pixels; nil for no pictures.
+        public var codedSize: (width: Int, height: Int)? {
+            guard case .video(let video) = format else { return nil }
+            return (video.width, video.height)
+        }
+
+        /// The size its pictures show at, in square pixels, turned and
+        /// scaled as its display matrix says.
+        public var displaySize: (width: Int, height: Int)? {
+            guard case .video(let video) = format else { return nil }
+            let size = video.displaySize
+            return displayMatrix?.size(width: size.width, height: size.height) ?? size
+        }
     }
 
-    /// Where the file is.
-    public let url: String
+    /// Where the file's bytes come from.
+    public let source: MediaSource
+
+    /// Where the file is: its path or URL, or the name its bytes were given.
+    public var url: String { source.name }
 
     /// The tracks this library can describe, in the file's order.
     public let tracks: [Track]
@@ -45,6 +96,21 @@ public final class MediaReader {
     /// How long the file lasts; invalid when it doesn't say, as a live
     /// stream doesn't.
     public let duration: MediaTime
+
+    /// What the file says of itself.
+    public let tags: [MediaTag]
+
+    /// Its artwork, in the file's order.
+    public let artwork: [MediaArtwork]
+
+    /// Its chapters, in the file's order.
+    public let chapters: [MediaChapter]
+
+    /// When it was made, since 1970 began in UTC.
+    public let creationTime: MediaTime?
+
+    /// What libavformat reads through, for a source that isn't a URL.
+    private let stream: SourceStream?
 
     private var context: UnsafeMutablePointer<AVFormatContext>?
 
@@ -60,22 +126,50 @@ public final class MediaReader {
 
     /// Opens and probes a file or stream: a path, or a URL in any protocol
     /// FFmpeg has (file, http, https, hls…).
-    public init(url: String) throws {
+    public convenience init(url: String) throws {
+        try self.init(source: .url(url))
+    }
+
+    /// Opens and probes a file or stream, from wherever its bytes are.
+    public init(source: MediaSource) throws {
+        let url = source.name
         var context: UnsafeMutablePointer<AVFormatContext>?
+        var byteStream: SourceStream?
+        if case .bytes(let bytes) = source.storage {
+            let stream = try SourceStream(bytes)
+            context = avformat_alloc_context()
+            // Set before it's opened, it stays this stream's to free.
+            context?.pointee.pb = stream.io
+            byteStream = stream
+        }
+        // Freed by libavformat, if it can't be opened.
         let opened = avformat_open_input(&context, url, nil, nil)
+        if opened < 0, let failure = byteStream?.failure { throw failure }
         guard opened >= 0, let context else { throw MediaFilesError.cannotOpen(url, message: MediaFilesError.describe(opened)) }
         let probed = avformat_find_stream_info(context, nil)
         guard probed >= 0, let packet = av_packet_alloc() else {
             var owned: UnsafeMutablePointer<AVFormatContext>? = context
             avformat_close_input(&owned)
+            if let failure = byteStream?.failure { throw failure }
             throw MediaFilesError.cannotOpen(url, message: MediaFilesError.describe(probed))
         }
         var tracks: [Track] = []
         var priming: [Int: Int64] = [:]
         let gapless = Gapless(av_dict_get(context.pointee.metadata, "iTunSMPB", nil, 0).flatMap { $0.pointee.value }.map { String(cString: $0) })
+        let container = context.pointee.iformat?.pointee.name.map { String(cString: $0) } ?? ""
+        let boxes = container.hasPrefix("mov,") ? context.pointee.pb.flatMap(MovieBoxes.init) : nil
+        let keySpace: MediaTag.KeySpace = ["mp3", "aac"].contains(container) ? .id3 : .other
+        let chapterTracks = Set(boxes?.tracks.values.flatMap(\.chapterTracks) ?? [])
+        var artwork: [MediaArtwork] = []
         for index in 0..<Int(context.pointee.nb_streams) {
-            guard let stream = context.pointee.streams[index], let parameters = stream.pointee.codecpar,
-                  var format = FormatDescription(parameters: parameters) else { continue }
+            guard let stream = context.pointee.streams[index], let parameters = stream.pointee.codecpar else { continue }
+            if stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0, let data = stream.pointee.attached_pic.data {
+                artwork.append(MediaArtwork(
+                    data: BlockBuffer(bytes: UnsafeBufferPointer(start: data, count: Int(stream.pointee.attached_pic.size))),
+                    mimeType: MediaArtwork.mimeType(of: parameters.pointee.codec_id)
+                ))
+            }
+            guard var format = FormatDescription(parameters: parameters) else { continue }
             if case .video(var video) = format {
                 // The file's pixel aspect ratio, as an MP4's `pasp`, over the
                 // codec's, as libavformat weighs them.
@@ -111,17 +205,47 @@ public final class MediaReader {
                 }
             }
             let language = av_dict_get(stream.pointee.metadata, "language", nil, 0).flatMap { $0.pointee.value }.map { String(cString: $0) }
+            let box = boxes?.tracks[Int(stream.pointee.id)]
+            // Matroska's are among its statistics, where it was written with
+            // them.
+            let statistic = { (name: String) in
+                av_dict_get(stream.pointee.metadata, name, nil, 0)?.pointee.value.flatMap { Int(String(cString: $0)) }
+            }
+            var isSound = false
+            if case .audio = format { isSound = true }
             tracks.append(Track(
                 id: index,
                 format: format,
                 timescale: timeBase.den,
                 duration: duration,
-                language: language == "und" ? nil : language,
+                language: language.flatMap { $0 == "und" ? nil : terminological($0) },
                 isDefault: stream.pointee.disposition & AV_DISPOSITION_DEFAULT != 0,
-                frameRate: frameRate
+                frameRate: frameRate,
+                disposition: TrackDisposition(rawValue: stream.pointee.disposition).intersection(.known),
+                isEnabled: box?.isEnabled ?? true,
+                isChapterTrack: chapterTracks.contains(Int(stream.pointee.id)),
+                creationTime: MediaFiles.creationTime(in: stream.pointee.metadata),
+                displayMatrix: cffmpeg_format_display_matrix(parameters)
+                    .flatMap { DisplayMatrix(values: Array(UnsafeBufferPointer(start: $0, count: 9))) },
+                bitRate: parameters.pointee.bit_rate > 0 ? Int(parameters.pointee.bit_rate) : statistic("BPS"),
+                sampleCount: stream.pointee.nb_frames > 0 ? Int(stream.pointee.nb_frames) : statistic("NUMBER_OF_FRAMES"),
+                volume: isSound ? box?.volume : nil,
+                tags: box?.tags ?? MediaTag.tags(in: stream.pointee.metadata, keySpace: keySpace)
             ))
         }
-        self.url = url
+        self.source = source
+        self.stream = byteStream
+        self.tags = boxes?.tags ?? MediaTag.tags(in: context.pointee.metadata, keySpace: keySpace)
+        self.artwork = artwork
+        self.chapters = (0..<Int(context.pointee.nb_chapters)).compactMap { index in
+            guard let chapter = context.pointee.chapters[index]?.pointee else { return nil }
+            let title = av_dict_get(chapter.metadata, "title", nil, 0)?.pointee.value.map { String(cString: $0) }
+            return MediaChapter(title: title ?? "", range: MediaTimeRange(
+                start: MediaTime(timestamp: chapter.start, timeBase: chapter.time_base),
+                end: MediaTime(timestamp: chapter.end, timeBase: chapter.time_base)
+            ))
+        }
+        self.creationTime = MediaFiles.creationTime(in: context.pointee.metadata)
         self.context = context
         self.packet = packet
         self.tracks = tracks
@@ -149,6 +273,25 @@ public final class MediaReader {
         av_packet_free(&packet)
     }
 
+    /// The whole file as a timeline, to edit: each track over its own
+    /// length, with its attributes, but for artwork, chapters' text, and
+    /// those that don't say how long they are in a file that doesn't.
+    public var timeline: MediaTimeline {
+        var timeline = MediaTimeline()
+        for track in tracks where !track.isChapterTrack && !track.disposition.contains(.attachedPicture) {
+            let length = track.duration.isNumeric ? track.duration : duration
+            guard length.isNumeric, length > .zero else { continue }
+            var made = MediaTimeline.Track(mediaType: track.format.mediaType)
+            made.isEnabled = track.isEnabled
+            made.volume = track.volume ?? 1
+            made.language = track.language
+            made.displayMatrix = track.displayMatrix
+            made.append(source, track: track.id, range: MediaTimeRange(start: .zero, duration: length))
+            timeline.addTrack(copying: made)
+        }
+        return timeline
+    }
+
     /// The track with an ID.
     public func track(_ id: Int) -> Track? {
         tracks.first { $0.id == id }
@@ -171,6 +314,8 @@ public final class MediaReader {
         guard let context else { return nil }
         while true {
             let read = av_read_frame(context, packet)
+            // Of a source that failed, libavformat may say that it ended.
+            if read < 0, let failure = stream?.failure { throw failure }
             if read == cffmpeg_format_error_eof() { return nil }
             try check(read)
             let index = Int(packet.pointee.stream_index)
