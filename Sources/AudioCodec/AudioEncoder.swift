@@ -109,9 +109,12 @@ public final class AudioEncoder {
         self.frameSize = context.pointee.frame_size > 0 && !anySize ? Int(context.pointee.frame_size) : 1024
         self.takesShortLastFrame = anySize || cffmpeg_codec_takes_small_last_frame(codec) != 0
         self.primingFrames = Int(context.pointee.initial_padding)
+        let needs = CodecEntry.entry(for: settings.codec)?.needs ?? []
         self.format = AudioFormat(
             codec: settings.codec, sampleRate: Double(rate), channelLayout: settings.channelLayout,
-            framesPerPacket: anySize ? 0 : Int(context.pointee.frame_size), magicCookie: cookie
+            framesPerPacket: anySize ? 0 : Int(context.pointee.frame_size), magicCookie: cookie,
+            bytesPerPacket: needs.contains(.packetSize) ? Int(context.pointee.block_align) : 0,
+            bitsPerCodedSample: needs.contains(.depth) ? Int(context.pointee.bits_per_coded_sample) : 0
         )
     }
 
