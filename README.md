@@ -6,12 +6,12 @@ any platform Swift does.
 | Target | What it is |
 | --- | --- |
 | `MIDI` | Swift MIDI 1 messages, clients, ports and virtual endpoints. |
-| `MediaCore` | Media time and time ranges, media and codec types, color, format descriptions, and sample buffers: the values the other targets pass around. No dependencies. |
+| `MediaCore` | Media time and time ranges, timelines edited from pieces of files, media and codec types, color, format descriptions, and sample buffers: the values the other targets pass around. No dependencies. |
 | `PixelBuffers` | Pictures in memory or in GPU buffers shared as dma-bufs, in packed and planar formats (BGRA, RGBA, NV12, I420, P010, gray, and the rest of FFmpeg's in memory), with their color, and pools that reuse them. |
 | `VideoCodec` | Decoding coded video (H.264, HEVC, AV1, VP8, VP9, MPEG-4, MPEG-2, MPEG-1, H.263, VC-1, Theora, JPEG, ProRes) to pixel buffers, and encoding pixel buffers, on FFmpeg's libavcodec; converting pictures between formats and sizes, on libswscale. |
 | `AudioCodec` | Decoding coded audio (AAC, Opus, MP3, MP2, FLAC, Vorbis, AC-3, E-AC-3, ALAC) to linear PCM in any layout, rate and channels, encoding PCM, and playing PCM faster or slower at the same pitch, on libavcodec, libswresample and libavfilter. |
-| `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files, on FFmpeg's libavformat. |
-| `MediaPlayback` | Playing a file or stream: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster or slower. |
+| `MediaFiles` | Reading tracks of sample buffers from files and streams (MP4, MOV, Matroska and WebM, MPEG-TS, HLS, Ogg, WAV…), seeking, and writing them to files; their tags, artwork, chapters and tracks' attributes; from and to memory too, on FFmpeg's libavformat. |
+| `MediaPlayback` | Playing a file, a stream or a timeline: its pictures in step with its sound, following the sound's output, or the host's clock without one, with pausing, seeking, and playing faster, slower or backward; decoding one picture at a time; and writing a timeline to a file. |
 | `MediaSDL` | `SDLAudioOutput`: a player's sound through SDL3's audio streams, from PureSwift/SDL, as Cacao uses; `SDLAudioRenderer`, which asks a closure for PCM as SDL needs it; and `SDLAudioRecorder`, which gives one what a device records. |
 | `CoreAudioTypes`, `CoreVideo`, `CoreMedia`, `VideoToolbox`, `AudioToolbox`, `AVFoundation`, `AVKit` (Linux only) | The parts of Apple's that decode and play media: `CVPixelBuffer` and its pools, `CMTime`, `CMSampleBuffer`, `CMBlockBuffer` and `CMFormatDescription`, `VTDecompressionSession`, `VTCompressionSession`, `VTPixelTransferSession` and `VTPixelRotationSession`, `AudioConverter`, `AudioFormat`, `AudioFile` and `ExtAudioFile`, `AudioFileStream`, `AudioQueue`, `AudioUnit`, `AUGraph` and `AUAudioUnit`, `MusicSequence` and `MusicPlayer`, `AVPlayer` and `AVPlayerItem`, and the `VideoPlayer` view for [Cacao](https://github.com/PureSwift/Cacao)'s SwiftUI, so sources that import them compile. |
 
@@ -76,6 +76,22 @@ A `SampleBuffer` carries one frame of video, or packets or PCM frames of
 audio: their bytes in a `BlockBuffer` (shared, not copied, and able to wrap
 another library's memory), or a decoded picture; their `FormatDescription`;
 their `SampleTiming`; and flags such as `.sync` for a keyframe.
+
+A `MediaTimeline` is what an editor makes: tracks of segments, each a range
+of a file's track over a range of the timeline, or empty time. It's a value,
+which opens no files, and its edits are exact however many there are:
+
+```swift
+var timeline = try MediaReader(url: "movie.mov").timeline
+timeline.delete(MediaTimeRange(start: cut, duration: length))
+timeline.insert(range, of: other, at: MediaTime(value: 5, timescale: 1)) // tracks in step
+timeline.scale(range, to: twiceAsLong)                                   // half as fast
+timeline.insertEmpty(at: .zero, duration: pause)
+```
+
+A segment's range and rate say where in the file each of its times is
+(`sourceTime(at:)`), and `timeline[track: id]` edits a track on its own. The
+file is a `MediaSource`: a URL, bytes in memory, or any `ByteSource`.
 
 ## PixelBuffers
 
@@ -185,6 +201,31 @@ is copied, and libavformat interleaves the tracks. A track's codec is the one
 libavcodec finds, not the file's tag for it (MP4 tags MPEG-2 as MPEG-4), and
 its pixel aspect ratio is the file's, as an MP4's `pasp`, over the codec's.
 
+`MediaReader(source:)` reads from memory (`.data(bytes)`) or a `ByteSource` of
+your own, and `MediaWriter(inMemory: "mp4")` writes there: its `data` is the
+file, once it's finished.
+
+A reader has the file's `tags`, `artwork` and `chapters`, and each track its
+tags, disposition, display matrix, sizes, bit rate, sample count and volume,
+where the file says. A writer takes them before the first sample:
+
+```swift
+for tag in reader.tags where tag.name == "title" { print(tag.key, tag.language ?? "", tag.text ?? "") }
+
+try writer.setTags([MediaTag(key: "title", value: .text("Holiday"))])
+try writer.setArtwork([MediaArtwork(data: jpeg, mimeType: "image/jpeg")])
+try writer.setChapters([MediaChapter(title: "One", range: range)])
+```
+
+An MP4 or QuickTime file's tags are read from its own boxes, as libavformat
+gives them all the same names: each has the file's key and its key space
+(user data, QuickTime metadata or iTunes), and `name` is the one they share.
+Other files' are as libavformat has them, which doesn't tell ID3 from APE in an
+MP3. In writing, libavformat decides which tags a container keeps, and in
+which key space: an MP4 or QuickTime file has any key only when some of its
+tags are `.quickTimeMetadata`. It writes no artwork to a QuickTime file, and
+every track of sound at full volume.
+
 ## MediaPlayback
 
 ```swift
@@ -228,6 +269,28 @@ on Linux, a player can decode on VA-API, as a `VideoDecoder` does:
 ```swift
 let options = Player.Options(videoDecoder: .init(hardware: .vaapi()))
 let player = try Player(url: "movie.mkv", options: options)
+```
+
+A `MediaTimeline` plays the same way, `Player(timeline:)`, its enabled tracks
+of sound mixed. `TimelineReader` decodes one without playing it: the picture
+at any time, and any stretch of its sound. `TimelineExporter` writes one to a
+file, passing a track's samples through where its edits allow, and encoding
+it again where they don't:
+
+```swift
+let exporter = TimelineExporter(timeline)
+try exporter.addTracks(to: writer)
+while try exporter.writeNext() { show(exporter.progress) }
+try writer.finish()
+```
+
+`PictureReader` gives a file's picture at any time exactly, and when the next
+and the one before show, for stepping through it:
+
+```swift
+let pictures = try PictureReader(source: .url("movie.mp4"))
+let picture = try pictures.picture(at: time)
+let next = try pictures.pictureTime(after: time)
 ```
 
 ## Apple's names
