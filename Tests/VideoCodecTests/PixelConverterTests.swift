@@ -52,6 +52,28 @@ import VideoCodec
         #expect(red.color.primaries == .bt709)
     }
 
+    /// RGB made YUV has the matrix it's said to have, or the one its height
+    /// implies, and so is the same RGB again.
+    @Test(arguments: [.bt709, .smpte170M, .bt2020NonConstant, .unspecified, .identity] as [MatrixCoefficients], [48, 720])
+    func convertsRGBToYUVAndBack(matrix: MatrixCoefficients, height: Int) throws {
+        for range in [ColorRange.video, .full] {
+            let color = ColorInfo(primaries: .bt709, transferFunction: .bt709, matrix: matrix, range: range)
+            for bgra in [[20, 200, 20, 255], [230, 20, 20, 255], [20, 20, 230, 255]] as [[UInt8]] {
+                let rgb = PixelBuffer(width: 64, height: height, format: .bgra8, color: .init(matrix: .identity, range: .full))
+                rgb.withMutablePlane(0) { bytes in for index in bytes.indices { bytes[index] = bgra[index % 4] } }
+                let yuv = PixelBuffer(width: 64, height: height, format: .i420, color: color)
+                try PixelConverter(to: .i420).convert(rgb, into: yuv)
+                let back = pixel(try PixelConverter(to: .bgra8).convert(yuv))
+                if matrix != .identity { #expect(near(back, bgra.map(Int.init), within: 5), "\(back) of \(bgra)") }
+            }
+        }
+        let rgb = PixelBuffer(width: 64, height: height, format: .bgra8, color: .init(matrix: matrix, range: .full))
+        rgb.withMutablePlane(0) { bytes in for index in bytes.indices { bytes[index] = [20, 200, 20, 255][index % 4] } }
+        let yuv = try PixelConverter(to: .i420).convert(rgb)
+        #expect(yuv.color.matrix != .identity && yuv.color.matrix != .unspecified)
+        #expect(near(pixel(try PixelConverter(to: .bgra8).convert(yuv)), [20, 200, 20, 255], within: 5))
+    }
+
     @Test func convertsNV12ToRGBA() throws {
         let converter = try PixelConverter(to: .rgba8)
         let red = try converter.convert(solid(.nv12, y: 63, cb: 102, cr: 240))
