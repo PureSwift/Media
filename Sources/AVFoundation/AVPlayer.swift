@@ -13,8 +13,8 @@ import MediaPlayback
 /// updates what the player is doing as it changes.
 ///
 /// An item plays at a thirty-second of its own rate to thirty-two times
-/// it, its sound at the same pitch, and backward at those rates, without
-/// sound. As with Apple's, `play` at an item's end plays
+/// it, its sound at the same pitch, and backward at those rates, its sound
+/// reversed. As with Apple's, `play` at an item's end plays
 /// nothing, and the player is paused again at once: seek back first.
 public class AVPlayer: NSObject, @unchecked Sendable {
 
@@ -229,7 +229,7 @@ public class AVPlayer: NSObject, @unchecked Sendable {
 
     /// The rate it plays at while playing, or asked to, where 1 is the
     /// item's own, and 0 while paused. Setting a rate plays at it,
-    /// backward below zero and without sound then, and zero pauses. As
+    /// backward below zero, with its sound reversed, and zero pauses. As
     /// Apple's, it says the rate it was given; one whose size is outside
     /// `AVPlayer.rates` is played at the nearest within.
     public var rate: Float {
