@@ -482,27 +482,95 @@ final class TestAudioOutput: AudioOutput {
         }
     }
 
-    @Test func backwardThereIsNoSound() throws {
+    /// The movie's sound counts its frames, so that which are heard shows.
+    @Test func backwardItsSoundIsReversed() throws {
+        let movie = try TestMovie(count: 30, soundFrames: 8000)
+        let clock = ManualClock()
+        let output = TestAudioOutput()
+        let player = try Player(source: movie.source, audioOutput: output, clock: clock)
+        player.seek(to: Self.seconds(800))
+        try player.update()
+        try player.setRate(-1)
+        output.enqueued = []
+        player.play()
+        #expect(try TestMovie.number(player.update()) == 24)
+        var heard = output.enqueued.flatMap { TestMovie.numbers($0) }
+        #expect(heard.count >= 4000)
+        #expect(heard == Array((0..<heard.count).map { 6400 - $0 }))
+        // Time follows it.
+        clock.now = Self.seconds(5000)
+        output.play(Self.seconds(300))
+        #expect(near(player.currentTime, 500))
+        #expect(try TestMovie.number(player.update()) == 15)
+        output.play(Self.seconds(100))
+        #expect(try TestMovie.number(player.update()) == 12)
+        // To its start, all of it.
+        output.play(Self.seconds(400))
+        try player.update()
+        clock.now = Self.seconds(5001)
+        #expect(try TestMovie.number(player.update()) == 0)
+        #expect(player.state == .ended && player.currentTime == .zero && !player.hasMoreToPlay)
+        // Forward again, it's heard from there.
+        try player.setRate(1)
+        player.play()
+        try player.update()
+        heard = output.enqueued.flatMap { TestMovie.numbers($0) }
+        #expect(heard.prefix(100) == Array(1...100)[...])
+    }
+
+    @Test func backwardItsSoundGoesAtItsRate() throws {
         try withMovie { path in
-            let clock = ManualClock()
             let output = TestAudioOutput()
-            let player = try Player(url: path, audioOutput: output, clock: clock)
-            player.seek(to: Self.seconds(800))
-            try player.update()
-            try player.setRate(-1)
-            let flushes = output.flushes
-            output.enqueued = []
+            let player = try Player(url: path, audioOutput: output, clock: ManualClock())
+            player.seek(to: Self.seconds(900))
+            try player.setRate(-2)
             player.play()
-            clock.now = Self.seconds(300)
-            #expect(frame(try player.update()) == 15)
-            #expect(output.enqueued.isEmpty)
-            #expect(near(player.currentTime, 500))
-            // Forward again, it's heard from there.
-            try player.setRate(1)
             try player.update()
-            #expect(output.flushes > flushes)
-            let first = try #require(output.enqueued.first)
-            #expect(abs(first.presentationTime.seconds - 0.5) < 0.05)
+            output.play(Self.seconds(200))
+            #expect(abs(player.currentTime.seconds - 0.5) < 0.01)
+            #expect(frame(try player.update()) == 15)
+            // Slower from there, and with its pitch going down.
+            try player.setPreservesPitch(false)
+            try player.setRate(-0.5)
+            #expect(!player.preservesPitch)
+            #expect(abs(player.currentTime.seconds - 0.5) < 0.01)
+            try player.update()
+            output.play(Self.seconds(200))
+            #expect(abs(player.currentTime.seconds - 0.4) < 0.01)
+            // Paused, it stays.
+            player.pause()
+            output.play(Self.seconds(200))
+            #expect(abs(player.currentTime.seconds - 0.4) < 0.01)
+            // Sought, its sound is from there.
+            player.seek(to: Self.seconds(300))
+            #expect(player.currentTime == Self.seconds(300))
+            player.play()
+            try player.update()
+            #expect(output.queued.seconds > 0.55)
+            output.play(Self.seconds(100))
+            #expect(abs(player.currentTime.seconds - 0.25) < 0.01)
+        }
+    }
+
+    @Test func itsPitchGoesWithItsRateWhereAsked() throws {
+        try withMovie { path in
+            /// How often the sound queued rises through zero.
+            func pitch(preservesPitch: Bool) throws -> Double {
+                let output = TestAudioOutput()
+                let player = try Player(url: path, audioOutput: output, options: .init(preservesPitch: preservesPitch))
+                #expect(player.preservesPitch == preservesPitch)
+                try player.setRate(2)
+                try player.update()
+                let samples = output.enqueued.flatMap { pcm in
+                    pcm.data!.withUnsafeBytes { bytes in stride(from: 0, to: bytes.count, by: 8).map { bytes.loadUnaligned(fromByteOffset: $0, as: Float.self) } }
+                }.dropFirst(4000)
+                let rises = zip(samples, samples.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count
+                return Double(rises) * 48000 / Double(samples.count)
+            }
+            let tone = 0.05 * 48000 / (2 * Double.pi)
+            let (kept, changed) = (try pitch(preservesPitch: true), try pitch(preservesPitch: false))
+            #expect(abs(kept - tone) < tone * 0.05)
+            #expect(abs(changed - tone * 2) < tone * 0.05)
         }
     }
 
