@@ -3,9 +3,9 @@ import MediaCore
 import MediaFiles
 import VideoCodec
 
-/// Plays a media file or stream: reads it, decodes its video and audio, and
-/// keeps them in step, following the sound when there's an output for it,
-/// and the host's clock when not.
+/// Plays a media file or stream, or a timeline made of several: reads it,
+/// decodes its video and audio, and keeps them in step, following the sound
+/// when there's an output for it, and the host's clock when not.
 ///
 /// It plays at any rate from a thirty-second to thirty-two times its own
 /// (`setRate`), with the sound made faster or slower at the same pitch,
@@ -15,6 +15,12 @@ import VideoCodec
 /// and shown last to first, then those from the keyframe before. No more
 /// than a few dozen are kept, so between keyframes far apart they're
 /// decoded more than once, and large pictures may be late.
+///
+/// A timeline plays as a file does. Its pictures are the first enabled
+/// track's that has one at the time, and none where all are empty; its sound
+/// is all its enabled tracks', mixed. Its next picture is decoded when it's
+/// due, so where a segment starts long after a keyframe, that one may be
+/// late; the sound goes on.
 ///
 /// A player does its work when it's asked: call `update` for each frame
 /// drawn, and it reads and decodes as far as it must, queues sound ahead,
@@ -55,29 +61,41 @@ public final class Player {
     /// Which track of sound is played.
     public enum Sound: Hashable, Sendable {
         /// The first the file marks as the one to play by default that can
-        /// be decoded, or failing that, the first that can.
+        /// be decoded, or failing that, the first that can. Of a timeline,
+        /// all those enabled.
         case automatic
-        /// The track with this ID, or none, where it can't be decoded.
+        /// The track with this ID, or none, where it can't be decoded. Of a
+        /// timeline, one of its own, enabled or not.
         case track(Int)
         /// None: it plays silent, by the host's clock.
         case none
     }
 
-    public let url: String
+    /// The file's path or URL, or the name its bytes were given; empty for a
+    /// timeline.
+    public var url: String { source?.name ?? "" }
+
+    /// Where the file's bytes come from; nil for a timeline.
+    public let source: MediaSource?
+
+    /// What it plays, when it isn't a file.
+    public var timeline: MediaTimeline? { timelineReader?.timeline }
 
     public let options: Options
 
     /// How long it lasts; invalid when the file doesn't say.
     public let duration: MediaTime
 
-    /// All the file's tracks, played or not.
-    public var tracks: [MediaReader.Track] { reader.tracks }
+    /// All the file's tracks, played or not; none for a timeline, which has
+    /// its own.
+    public var tracks: [MediaReader.Track] { reader?.tracks ?? [] }
 
     /// The track whose pictures it shows: the first video track it can
-    /// decode.
+    /// decode; nil for a timeline.
     public let videoTrack: MediaReader.Track?
 
-    /// The track of sound it plays, as chosen, when there's an output.
+    /// The track of sound it plays, as chosen, when there's an output; nil
+    /// for a timeline.
     public private(set) var audioTrack: MediaReader.Track?
 
     /// The PCM it sends to the output.
@@ -89,7 +107,8 @@ public final class Player {
 
     public private(set) var state: State = .paused
 
-    /// The picture showing, from the last `update`.
+    /// The picture showing, from the last `update`; nil where a timeline has
+    /// none.
     public private(set) var picture: SampleBuffer?
 
     /// Whether the last picture decoded came from the hardware asked for in
@@ -98,7 +117,12 @@ public final class Player {
         videoDecoder?.isHardwareAccelerated ?? false
     }
 
-    private let reader: MediaReader
+    /// One of these: a file's, or a timeline's.
+    private let reader: MediaReader?
+    private let timelineReader: TimelineReader?
+
+    /// The next frame of a timeline's sound to queue.
+    private var timelineFrame: Int64 = 0
 
     private let videoDecoder: VideoDecoder?
 
@@ -207,8 +231,16 @@ public final class Player {
 
     /// Opens a file or stream to play, paused at its start, with its sound
     /// sent to `audioOutput`, or none.
-    public init(url: String, audioOutput: AudioOutput? = nil, clock: HostClock = SystemClock(), options: Options = Options()) throws {
-        let reader = try MediaReader(url: url)
+    public convenience init(
+        url: String, audioOutput: AudioOutput? = nil, clock: HostClock = SystemClock(), options: Options = Options()
+    ) throws {
+        try self.init(source: .url(url), audioOutput: audioOutput, clock: clock, options: options)
+    }
+
+    /// Opens a file to play, from wherever its bytes are, paused at its
+    /// start, with its sound sent to `audioOutput`, or none.
+    public init(source: MediaSource, audioOutput: AudioOutput? = nil, clock: HostClock = SystemClock(), options: Options = Options()) throws {
+        let reader = try MediaReader(source: source)
         var videoTrack: MediaReader.Track?
         var videoDecoder: VideoDecoder?
         for track in reader.tracks {
@@ -224,9 +256,10 @@ public final class Player {
             audioOutput.isPaused = true
             audioOutput.gain = 1
         }
-        self.url = url
+        self.source = source
         self.options = options
         self.reader = reader
+        self.timelineReader = nil
         self.duration = reader.duration
         self.videoTrack = videoTrack
         self.videoDecoder = videoDecoder
@@ -240,6 +273,34 @@ public final class Player {
         self.audioEnd = .zero
         self.followsAudio = audioDecoder != nil
         self.soundEnd = audioDecoder != nil ? audioTrack.flatMap { $0.duration.isNumeric ? $0.duration : nil } : nil
+    }
+
+    /// Plays a timeline, paused at its start. Its sources are opened when
+    /// they're needed, so one that can't be makes `update` throw.
+    public init(
+        timeline: MediaTimeline, audioOutput: AudioOutput? = nil, clock: HostClock = SystemClock(), options: Options = Options()
+    ) throws {
+        let reader = try TimelineReader(timeline, options: TimelineReader.Options(videoDecoder: options.videoDecoder))
+        let format = audioOutput == nil ? nil : reader.audioFormat
+        if let format, let audioOutput {
+            try audioOutput.open(format)
+            audioOutput.isPaused = true
+            audioOutput.gain = 1
+        }
+        source = nil
+        self.options = options
+        self.reader = nil
+        timelineReader = reader
+        duration = timeline.duration
+        videoTrack = nil
+        videoDecoder = nil
+        audioFormat = options.sound == .none ? nil : format
+        output = audioFormat != nil ? audioOutput : nil
+        givenOutput = audioOutput
+        sound = options.sound
+        self.clock = clock
+        audioEnd = .zero
+        followsAudio = output != nil
     }
 
     /// The track of sound chosen, and how it's decoded: the first of those
@@ -268,7 +329,14 @@ public final class Player {
     public func selectSound(_ sound: Sound) throws {
         guard sound != self.sound else { return }
         let now = currentTime
-        let (track, decoder, format) = givenOutput == nil ? (nil, nil, nil) : Player.decoder(for: sound, of: reader.tracks)
+        let (track, decoder, format): (MediaReader.Track?, AudioDecoder?, AudioFormat?)
+        if givenOutput == nil {
+            (track, decoder, format) = (nil, nil, nil)
+        } else if let timelineReader {
+            (track, decoder, format) = (nil, nil, sound == .none ? nil : timelineReader.audioFormat)
+        } else {
+            (track, decoder, format) = Player.decoder(for: sound, of: tracks)
+        }
         output?.flush()
         output?.isPaused = true
         if let format, let givenOutput {
@@ -276,10 +344,10 @@ public final class Player {
             givenOutput.gain = isMuted ? 0 : storedVolume
             givenOutput.isPaused = state != .playing
         }
-        try reader.select(tracks: Set([videoTrack?.id, track?.id].compactMap { $0 }))
+        try reader?.select(tracks: Set([videoTrack?.id, track?.id].compactMap { $0 }))
         self.sound = sound
         (audioTrack, audioDecoder, audioFormat) = (track, decoder, format)
-        output = decoder != nil ? givenOutput : nil
+        output = format != nil ? givenOutput : nil
         soundEnd = decoder != nil ? track.flatMap { $0.duration.isNumeric ? $0.duration : nil } : nil
         // Read again from where it is: the sound, and the pictures with it.
         let ended = state == .ended
@@ -316,6 +384,7 @@ public final class Player {
     public var soundRunsToItsEnd: Bool {
         guard state == .playing, followsAudio, output != nil, endOfFile else { return false }
         guard tempo == nil || tempoFinished else { return false }
+        if timelineReader != nil { return audioEnd + MediaTime(value: 1, timescale: 20) >= duration }
         guard let last = pictures.last ?? picture else { return true }
         let pictureEnd = last.presentationTime + (last.duration.isNumeric ? last.duration : .zero)
         return audioEnd + MediaTime(value: 1, timescale: 20) >= pictureEnd
@@ -367,7 +436,7 @@ public final class Player {
         self.rate = rate
         position = now
         if hostStart != nil { hostStart = clock.now }
-        guard let output, audioDecoder != nil else { return }
+        guard let output else { return }
         // The sound not yet played, again, at the new rate.
         output.flush()
         self.tempo = tempo
@@ -429,13 +498,15 @@ public final class Player {
     /// every picture from the keyframe on. `currentTime` is `time` until the
     /// next `update`, which finds the keyframe, and then where it landed.
     ///
-    /// With no pictures, or a tolerance of zero, it moves to `time` exactly.
+    /// With no pictures, or a tolerance of zero, and in a timeline, it moves
+    /// to `time` exactly.
     public func seek(to time: MediaTime, toleranceBefore: MediaTime) {
         let target = max(time, .zero)
         let mayLandEarly = videoDecoder != nil && (toleranceBefore == .positiveInfinity || (toleranceBefore.isNumeric && toleranceBefore > .zero))
         landing = mayLandEarly ? toleranceBefore : nil
         heldSound = []
-        try? reader.seek(to: target)
+        try? reader?.seek(to: target)
+        if timelineReader != nil, let audioFormat { timelineFrame = Int64((target.seconds * audioFormat.sampleRate).rounded()) }
         videoDecoder?.reset()
         audioDecoder?.reset()
         output?.flush()
@@ -451,7 +522,7 @@ public final class Player {
         audioOrigin = target
         outputGiven = .zero
         recent = []
-        followsAudio = audioDecoder != nil && rate > 0
+        followsAudio = output != nil && rate > 0
         reversePictures = []
         endedBackward = false
         position = target
@@ -468,6 +539,7 @@ public final class Player {
     /// first, before any.
     @discardableResult
     public func update() throws -> SampleBuffer? {
+        if let timelineReader { return try update(timelineReader) }
         guard rate > 0 else { return try updateBackward() }
         while !endOfFile, needsMore() {
             try readSample()
@@ -476,15 +548,7 @@ public final class Player {
         while let next = pictures.first, picture == nil || next.presentationTime <= now {
             picture = pictures.removeFirst()
         }
-        while let first = recent.first, first.presentationTime + first.duration <= now {
-            recent.removeFirst()
-        }
-        if followsAudio, let output, endOfFile, output.queuedDuration <= .zero {
-            // The sound has run out: the host clock goes on from there.
-            position = now
-            hostStart = state == .playing ? clock.now : nil
-            followsAudio = false
-        }
+        passSound(at: now)
         if state == .playing, videoDecoder == nil, audioDecoder == nil {
             // None of it is decoded, as sound alone with nothing to play
             // it to: it lasts as long as the file says, by the host clock.
@@ -498,6 +562,54 @@ public final class Player {
                 pause()
                 state = .ended
             }
+        }
+        return picture
+    }
+
+    /// Lets go of the sound played by `now`, and of following it once it has
+    /// run out: the host clock goes on from there.
+    private func passSound(at now: MediaTime) {
+        while let first = recent.first, first.presentationTime + first.duration <= now {
+            recent.removeFirst()
+        }
+        if followsAudio, let output, endOfFile, output.queuedDuration <= .zero {
+            position = now
+            hostStart = state == .playing ? clock.now : nil
+            followsAudio = false
+        }
+    }
+
+    /// A timeline's picture now, either way, with its sound queued ahead.
+    private func update(_ reader: TimelineReader) throws -> SampleBuffer? {
+        if rate > 0, output != nil, let audioFormat {
+            var chosen: Int?
+            if case .track(let id) = sound { chosen = id }
+            // In tenths of a second, for what a change of rate sends again.
+            let frames = max(Int(audioFormat.sampleRate / 10), 1), scale = Int32(audioFormat.sampleRate.rounded())
+            while !endOfFile, needsSound(at: currentTime) {
+                if let pcm = try reader.sound(from: MediaTime(value: timelineFrame, timescale: scale), frameCount: frames, track: chosen) {
+                    timelineFrame += Int64(pcm.sampleCount)
+                    try enqueue([pcm])
+                } else {
+                    endOfFile = true
+                    try finishSound()
+                }
+            }
+        }
+        let now = currentTime
+        if rate > 0 { passSound(at: now) }
+        if now < duration {
+            if picture.map({ !$0.presentationTimeRange.contains(now) }) ?? true { picture = try reader.picture(at: now) }
+        } else if picture == nil {
+            // At the end, the last there was.
+            picture = try reader.pictureTime(before: duration).flatMap { try reader.picture(at: $0) }
+        }
+        guard state == .playing, !followsAudio, rate > 0 ? now >= duration : now <= .zero else { return picture }
+        pause()
+        state = .ended
+        if rate < 0 {
+            position = .zero
+            endedBackward = true
         }
         return picture
     }
@@ -528,7 +640,7 @@ public final class Player {
     /// Decodes from the keyframe at or before `time`, and keeps the last
     /// pictures up to `time`.
     private func decodeBackward(upTo time: MediaTime) throws {
-        guard let videoTrack, case .video(let format) = videoTrack.format else { return }
+        guard let reader, let videoTrack, case .video(let format) = videoTrack.format else { return }
         if reverseDecoder == nil {
             reverseDecoder = try VideoDecoder(format: format)
         }
@@ -539,7 +651,7 @@ public final class Player {
         var start = time
         var step = MediaTime(value: 20, timescale: 1000)
         while true {
-            reversePictures = try decodeBackward(from: start, upTo: time, track: videoTrack.id, with: decoder)
+            reversePictures = try decodeBackward(from: start, upTo: time, of: reader, track: videoTrack.id, with: decoder)
             guard reversePictures.isEmpty, start > .zero else { return }
             start = max(start - step, .zero)
             step = step + step
@@ -548,7 +660,9 @@ public final class Player {
 
     /// The last pictures up to `time`, decoded from the keyframe at or
     /// before `start`.
-    private func decodeBackward(from start: MediaTime, upTo time: MediaTime, track: Int, with decoder: VideoDecoder) throws -> [SampleBuffer] {
+    private func decodeBackward(
+        from start: MediaTime, upTo time: MediaTime, of reader: MediaReader, track: Int, with decoder: VideoDecoder
+    ) throws -> [SampleBuffer] {
         try reader.seek(to: start)
         decoder.reset()
         endOfFile = false
@@ -577,17 +691,18 @@ public final class Player {
     private func needsMore() -> Bool {
         let now = currentTime
         if videoDecoder != nil, (pictures.last.map { $0.presentationTime <= now } ?? true) { return true }
-        if audioDecoder != nil {
-            // As far ahead as the output plays it, which is less of the
-            // media's time when it plays faster.
-            guard rate > 1 else { return audioEnd - now < options.audioAhead }
-            return (audioEnd - now).seconds < options.audioAhead.seconds * rate
-        }
-        return false
+        return audioDecoder != nil && needsSound(at: now)
+    }
+
+    /// Whether too little sound is queued, as far ahead as the output plays
+    /// it, which is less of the media's time when it plays faster.
+    private func needsSound(at now: MediaTime) -> Bool {
+        guard rate > 1 else { return audioEnd - now < options.audioAhead }
+        return (audioEnd - now).seconds < options.audioAhead.seconds * rate
     }
 
     private func readSample() throws {
-        guard let (track, sample) = try reader.nextSample() else {
+        guard let (track, sample) = try reader?.nextSample() else {
             endOfFile = true
             if landing != nil, let audioDecoder {
                 // No picture came after the seek: the sound, from where it

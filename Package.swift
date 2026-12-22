@@ -18,8 +18,9 @@ import PackageDescription
 /// - `MediaFiles`: reading and writing media files and streams (MP4,
 ///   Matroska, WebM, MPEG-TS, HLS, and the rest FFmpeg knows) as tracks of
 ///   sample buffers, on FFmpeg's libavformat (`CFFmpegFormat`).
-/// - `MediaPlayback`: playing a file or stream, its pictures in step with
-///   its sound, through an `AudioOutput`.
+/// - `MediaPlayback`: playing a file, a stream or a timeline, its pictures in
+///   step with its sound, through an `AudioOutput`; decoding one picture at a
+///   time; and writing a timeline to a file.
 /// - `MediaSDL`: an `AudioOutput` on SDL3's audio streams, from
 ///   PureSwift/SDL, as Cacao uses.
 /// - `CoreMedia`, `AVFoundation` and `AVKit` (Linux only): the parts of
