@@ -8,13 +8,16 @@ import VideoCodec
 /// when there's an output for it, and the host's clock when not.
 ///
 /// It plays at any rate from a thirty-second to thirty-two times its own
-/// (`setRate`), with the sound made faster or slower at the same pitch,
-/// and backward at those rates, below zero, without sound.
+/// (`setRate`), and backward at those rates, below zero, with the sound made
+/// faster or slower at the same pitch, or with its pitch going with the rate
+/// (`preservesPitch`).
 ///
-/// Backward, the pictures from a keyframe on are decoded, in software,
+/// Backward, the sound is heard from its end to its start, read from the
+/// source by itself, and the pictures from a keyframe on are decoded, in software,
 /// and shown last to first, then those from the keyframe before. No more
 /// than a few dozen are kept, so between keyframes far apart they're
-/// decoded more than once, and large pictures may be late.
+/// decoded more than once, and large pictures may be late. Where the
+/// source can't be opened again for its sound, there's none.
 ///
 /// A timeline plays as a file does. Its pictures are the first enabled
 /// track's that has one at the time, and none where all are empty; its sound
@@ -48,13 +51,18 @@ public final class Player {
         /// Which track of sound it plays.
         public var sound: Sound
 
+        /// Whether sound keeps its pitch at another rate than its own, or
+        /// it goes up and down with the rate, as a tape's does.
+        public var preservesPitch: Bool
+
         public init(
             audioAhead: MediaTime = MediaTime(value: 1, timescale: 2), videoDecoder: VideoDecoder.Options = VideoDecoder.Options(),
-            sound: Sound = .automatic
+            sound: Sound = .automatic, preservesPitch: Bool = true
         ) {
             self.audioAhead = audioAhead
             self.videoDecoder = videoDecoder
             self.sound = sound
+            self.preservesPitch = preservesPitch
         }
     }
 
@@ -176,6 +184,10 @@ public final class Player {
     /// How fast it plays: 1 is the media's own rate.
     public private(set) var rate: Double = 1
 
+    /// Whether the sound keeps its pitch, whatever the rate: as the options
+    /// say, until it's set.
+    public private(set) var preservesPitch: Bool
+
     /// How loud the sound plays: as the media has it at 1, the loudest,
     /// down to silent at 0. A volume outside those is brought inside.
     public var volume: Double {
@@ -207,6 +219,16 @@ public final class Player {
     /// How many pictures are kept to show backward.
     private static let reversePictureCount = 48
 
+    /// Reads a file's sound to be heard backward: made when it's first
+    /// played so.
+    private var reverseSound: SoundReader?
+
+    /// Backward: the frame of sound the next to be queued ends at.
+    private var reverseFrame: Int64 = 0
+
+    /// Whether all of the sound, down to its start, is queued.
+    private var endOfSoundBackward = false
+
     /// Whether it ended at its start, played backward, not at its end.
     private var endedBackward = false
 
@@ -222,6 +244,7 @@ public final class Player {
 
     /// With a tempo: the time in the media the sound sent to the output
     /// starts at, and how long what was sent lasts as the output plays it.
+    /// Backward, without a tempo too.
     private var audioOrigin: MediaTime = .zero
     private var outputGiven: MediaTime = .zero
 
@@ -269,6 +292,7 @@ public final class Player {
         self.output = audioDecoder != nil ? audioOutput : nil
         self.givenOutput = audioOutput
         self.sound = options.sound
+        self.preservesPitch = options.preservesPitch
         self.clock = clock
         self.audioEnd = .zero
         self.followsAudio = audioDecoder != nil
@@ -298,6 +322,7 @@ public final class Player {
         output = audioFormat != nil ? audioOutput : nil
         givenOutput = audioOutput
         sound = options.sound
+        preservesPitch = options.preservesPitch
         self.clock = clock
         audioEnd = .zero
         followsAudio = output != nil
@@ -348,6 +373,7 @@ public final class Player {
         self.sound = sound
         (audioTrack, audioDecoder, audioFormat) = (track, decoder, format)
         output = format != nil ? givenOutput : nil
+        reverseSound = nil
         soundEnd = decoder != nil ? track.flatMap { $0.duration.isNumeric ? $0.duration : nil } : nil
         // Read again from where it is: the sound, and the pictures with it.
         let ended = state == .ended
@@ -363,6 +389,11 @@ public final class Player {
     /// since `play`.
     public var currentTime: MediaTime {
         if followsAudio, let output {
+            if rate < 0 {
+                // From where it started, down to where what's queued ends.
+                let played = (outputGiven - output.queuedDuration).seconds * -rate
+                return max(.zero, audioEnd, audioOrigin - MediaTime(seconds: played, timescale: 1_000_000))
+            }
             guard tempo != nil else { return max(startTime, audioEnd - output.queuedDuration) }
             // What the output has played lasts `rate` times as long in the
             // media.
@@ -391,37 +422,45 @@ public final class Player {
     }
 
     /// Plays at `rate` times the media's own rate, from where it is: what
-    /// it plays next, or is playing. Below zero it plays backward, without
-    /// sound. A rate whose size is outside `Player.rates` is brought
-    /// inside. The sound keeps its pitch; what was queued at the old rate
-    /// is queued again at the new one.
+    /// it plays next, or is playing. Below zero it plays backward, its sound
+    /// too. A rate whose size is outside `Player.rates` is brought inside.
+    /// The sound keeps its pitch, or not, as `preservesPitch` says; what was
+    /// queued at the old rate is queued again at the new one.
     ///
     /// Throws, and keeps its rate, where libavfilter can't change the
     /// sound's.
     public func setRate(_ rate: Double) throws {
         let size = min(max(abs(rate), Player.rates.lowerBound), Player.rates.upperBound)
-        let rate = rate < 0 ? -size : size
-        guard rate != self.rate else { return }
+        try change(rate: rate < 0 ? -size : size, preservesPitch: preservesPitch)
+    }
+
+    /// Makes the sound keep its pitch at whatever rate it plays, or go up
+    /// and down with it, from where it is. Throws, and changes nothing,
+    /// where the sound can't be made to.
+    public func setPreservesPitch(_ preservesPitch: Bool) throws {
+        try change(rate: rate, preservesPitch: preservesPitch)
+    }
+
+    private func change(rate: Double, preservesPitch: Bool) throws {
+        guard rate != self.rate || preservesPitch != self.preservesPitch else { return }
         let now = currentTime
         let wasBackward = self.rate < 0
+        let tempo = try makeTempo(rate: rate, preservesPitch: preservesPitch)
+        self.preservesPitch = preservesPitch
         if rate < 0 {
             self.rate = rate
             position = now
             if hostStart != nil { hostStart = clock.now }
+            if state != .ended || !endedBackward { startSoundBackward(at: now, tempo: tempo) }
             guard !wasBackward else { return }
-            // No sound backward, and the pictures come another way.
-            output?.flush()
-            followsAudio = false
-            tempo = nil
-            tempoFinished = false
+            // The pictures come another way.
             recent = []
             pictures = []
             reversePictures = []
             return
         }
         if wasBackward {
-            // Forward again, from here, with its sound.
-            let tempo = try makeTempo(rate: rate)
+            // Forward again, from here.
             let ended = state == .ended
             self.rate = rate
             seek(to: now)
@@ -432,7 +471,6 @@ public final class Player {
             }
             return
         }
-        let tempo = try makeTempo(rate: rate)
         self.rate = rate
         position = now
         if hostStart != nil { hostStart = clock.now }
@@ -451,9 +489,31 @@ public final class Player {
 
     /// What makes the sound play at `rate`: nothing at the media's own, or
     /// without sound.
-    private func makeTempo(rate: Double) throws -> AudioTempo? {
-        guard rate != 1, rate > 0, output != nil, let audioFormat else { return nil }
-        return try AudioTempo(sampleRate: Int(audioFormat.sampleRate.rounded()), channelCount: audioFormat.channelCount, rate: rate)
+    private func makeTempo(rate: Double, preservesPitch: Bool) throws -> AudioTempo? {
+        guard abs(rate) != 1, output != nil, let audioFormat else { return nil }
+        return try AudioTempo(sampleRate: Int(audioFormat.sampleRate.rounded()), channelCount: audioFormat.channelCount, rate: abs(rate),
+                              preservesPitch: preservesPitch)
+    }
+
+    /// Drops the sound queued, and starts it backward from `time`, to be
+    /// followed, where there is some that can be read so.
+    private func startSoundBackward(at time: MediaTime, tempo: AudioTempo?) {
+        output?.flush()
+        self.tempo = tempo
+        tempoFinished = false
+        followsAudio = false
+        guard output != nil, let audioFormat else { return }
+        if timelineReader == nil, reverseSound == nil, let source, let audioTrack {
+            reverseSound = try? SoundReader(source: source, track: audioTrack.id, rate: audioFormat.sampleRate, channelLayout: audioFormat.channelLayout)
+        }
+        guard timelineReader != nil || reverseSound != nil else { return }
+        let start = duration.isNumeric ? min(time, duration) : time
+        reverseFrame = Int64((start.seconds * audioFormat.sampleRate).rounded())
+        audioOrigin = start
+        audioEnd = start
+        outputGiven = .zero
+        endOfSoundBackward = false
+        followsAudio = true
     }
 
     public func play() {
@@ -517,7 +577,7 @@ public final class Player {
         audioEnd = target
         audioStarted = false
         // A tempo holds sound from before the seek: another, with none.
-        tempo = try? makeTempo(rate: rate)
+        tempo = try? makeTempo(rate: rate, preservesPitch: preservesPitch)
         tempoFinished = false
         audioOrigin = target
         outputGiven = .zero
@@ -526,6 +586,7 @@ public final class Player {
         reversePictures = []
         endedBackward = false
         position = target
+        if rate < 0 { startSoundBackward(at: target, tempo: tempo) }
         if state == .playing {
             hostStart = clock.now
         } else {
@@ -596,6 +657,7 @@ public final class Player {
                 }
             }
         }
+        if rate < 0 { try queueSoundBackward() }
         let now = currentTime
         if rate > 0 { passSound(at: now) }
         if now < duration {
@@ -604,20 +666,93 @@ public final class Player {
             // At the end, the last there was.
             picture = try reader.pictureTime(before: duration).flatMap { try reader.picture(at: $0) }
         }
-        guard state == .playing, !followsAudio, rate > 0 ? now >= duration : now <= .zero else { return picture }
-        pause()
-        state = .ended
+        guard state == .playing, rate > 0 ? !followsAudio && now >= duration : now <= .zero else { return picture }
         if rate < 0 {
-            position = .zero
-            endedBackward = true
+            endBackward()
+        } else {
+            pause()
+            state = .ended
         }
         return picture
+    }
+
+    /// At its start, played backward.
+    private func endBackward() {
+        pause()
+        output?.flush()
+        followsAudio = false
+        position = .zero
+        state = .ended
+        endedBackward = true
+    }
+
+    /// Queues sound ahead, backward, and lets go of following it once it's
+    /// all played: the host clock goes on from there.
+    private func queueSoundBackward() throws {
+        guard followsAudio, let output, let audioFormat, let bytesPerFrame = audioFormat.bytesPerFrame else { return }
+        let speed = max(-rate, 1), scale = Int32(audioFormat.sampleRate.rounded())
+        while !endOfSoundBackward, (currentTime - audioEnd).seconds < options.audioAhead.seconds * speed {
+            // Half a second at a time, as it plays: each is sought to.
+            let end = reverseFrame, start = max(end - Int64(audioFormat.sampleRate / 2 * speed), 0)
+            if end > start {
+                let samples = try soundBackward(start..<end, format: audioFormat)
+                let length = MediaTime(value: end - start, timescale: scale)
+                let pcm = SampleBuffer(
+                    content: .data(BlockBuffer(count: Int(end - start) * bytesPerFrame) { bytes in
+                        samples.withUnsafeBytes { bytes.copyMemory(from: $0) }
+                    }),
+                    format: .audio(audioFormat), timing: SampleTiming(presentationTime: MediaTime(value: end, timescale: scale), duration: length),
+                    sampleCount: Int(end - start), flags: .sync
+                )
+                try send(pcm)
+                if tempo == nil { outputGiven = outputGiven + length }
+                reverseFrame = start
+                audioEnd = MediaTime(value: start, timescale: scale)
+            }
+            if start == 0 {
+                endOfSoundBackward = true
+                try finishSound()
+            }
+        }
+        let now = currentTime
+        if endOfSoundBackward, output.queuedDuration <= .zero {
+            position = now
+            hostStart = state == .playing ? clock.now : nil
+            followsAudio = false
+        }
+    }
+
+    /// The sound of these frames, the last of them first.
+    private func soundBackward(_ frames: Range<Int64>, format: AudioFormat) throws -> [Float] {
+        let channels = format.channelCount
+        var samples = [Float](repeating: 0, count: frames.count * channels)
+        if let timelineReader {
+            var chosen: Int?
+            if case .track(let id) = sound { chosen = id }
+            let time = MediaTime(value: frames.lowerBound, timescale: Int32(format.sampleRate.rounded()))
+            // Silent after the timeline's sound ends.
+            try timelineReader.sound(from: time, frameCount: frames.count, track: chosen)?.data?.withUnsafeBytes { bytes in
+                for (index, value) in bytes.bindMemory(to: Float.self).enumerated() { samples[index] = value }
+            }
+        } else if let reverseSound {
+            samples = try reverseSound.read(from: frames.lowerBound, count: frames.count)
+            if let audible = soundEnd.map({ Int64(($0.seconds * format.sampleRate).rounded()) }), audible < frames.upperBound {
+                // An encoder's padding.
+                for index in Int(max(audible - frames.lowerBound, 0)) * channels..<samples.count { samples[index] = 0 }
+            }
+        }
+        for frame in 0..<frames.count / 2 {
+            let other = frames.count - 1 - frame
+            for channel in 0..<channels { samples.swapAt(frame * channels + channel, other * channels + channel) }
+        }
+        return samples
     }
 
     /// Backward: the picture at or before now, decoding those from the
     /// keyframe before it when the ones kept have all been passed; at the
     /// start, it has ended.
     private func updateBackward() throws -> SampleBuffer? {
+        try queueSoundBackward()
         let now = currentTime
         while let last = reversePictures.last, last.presentationTime > now {
             reversePictures.removeLast()
@@ -629,10 +764,7 @@ public final class Player {
             picture = last
         }
         if state == .playing, now <= .zero || (videoTrack != nil && reversePictures.isEmpty) {
-            pause()
-            position = .zero
-            state = .ended
-            endedBackward = true
+            endBackward()
         }
         return picture
     }
