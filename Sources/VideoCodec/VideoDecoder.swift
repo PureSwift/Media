@@ -1,4 +1,5 @@
 import CFFmpeg
+import CFFmpegScale
 import MediaCore
 import PixelBuffers
 import Synchronization
@@ -19,7 +20,11 @@ import Darwin
 /// returns the rest. After a seek, `reset` drops what it holds.
 ///
 /// Each picture's pixels are libavcodec's own frame, not a copy, and are
-/// freed when the pixel buffer goes. A decoder is for one thread at a time.
+/// freed when the pixel buffer goes. Pictures `PixelFormat` can't describe
+/// are converted: those that are numbers of a palette's colors to
+/// `.bgra8`, and those of a bit a pixel to `.gray8`. Where a codec has
+/// alpha, as Animation, PNG and ProRes 4444, it's as coded: colors aren't
+/// multiplied by it. A decoder is for one thread at a time.
 public final class VideoDecoder {
 
     /// How a decoder works.
@@ -92,6 +97,16 @@ public final class VideoDecoder {
     /// first sample's.
     private var timescale: Int32 = 0
 
+    /// The palette libavcodec was last given.
+    private var palette: [UInt32] = []
+
+    /// What converts pictures `PixelFormat` can't describe, once there's
+    /// one: libswscale's context, through the shim.
+    private var converter: UnsafeMutableRawPointer?
+
+    /// The size and pixel format `converter` is for.
+    private var converted: (width: Int32, height: Int32, format: Int32) = (0, 0, 0)
+
     /// The pool of surfaces the last hardware frame came from, held so
     /// that no later pool is at its address, and its number.
     private var surfacePool: UnsafeMutablePointer<AVBufferRef>?
@@ -123,6 +138,7 @@ public final class VideoDecoder {
     }
 
     deinit {
+        cffmpeg_sws_free(converter)
         av_buffer_unref(&surfacePool)
         var context = context
         avcodec_free_context(&context)
@@ -138,6 +154,10 @@ public final class VideoDecoder {
         guard let context = avcodec_alloc_context3(codec) else { throw VideoCodecError.unsupportedCodec(format.codec) }
         context.pointee.width = Int32(clamping: format.width)
         context.pointee.height = Int32(clamping: format.height)
+        if let needs = format.codec.entry?.needs {
+            if needs.contains(.code) { context.pointee.codec_tag = format.codec.codecTag }
+            if needs.contains(.depth) { context.pointee.bits_per_coded_sample = Int32(clamping: format.bitsPerPixel ?? 0) }
+        }
         context.pointee.thread_count = Int32(clamping: options.threadCount)
         if !options.decodesPicturesInParallel { context.pointee.thread_type = FF_THREAD_SLICE }
         context.pointee.pkt_timebase = AVRational(num: 1, den: timescale)
@@ -193,6 +213,13 @@ public final class VideoDecoder {
         packet.pointee.dts = timing.decodeTime.timestamp(in: scale)
         packet.pointee.duration = timing.duration.isNumeric ? timing.duration.timestamp(in: scale) : 0
         cffmpeg_packet_set_key(packet, sample.isSync ? 1 : 0)
+        // The sample's own palette, which may change along a track.
+        var colors = format.palette
+        if case .video(let video)? = sample.format, !video.palette.isEmpty { colors = video.palette }
+        if colors != palette {
+            try check(cffmpeg_packet_set_palette(packet, colors, Int32(clamping: colors.count)))
+            palette = colors
+        }
         var pictures: [SampleBuffer] = []
         // A full decoder takes the packet once its pictures are taken.
         while true {
@@ -258,6 +285,11 @@ public final class VideoDecoder {
     /// A frame in memory, its planes referenced, not copied.
     private func pixelsInMemory(_ frame: UnsafeMutablePointer<AVFrame>) throws -> PixelBuffer {
         let ffmpegFormat = AVPixelFormat(rawValue: frame.pointee.format)
+        if let descriptor = av_pix_fmt_desc_get(ffmpegFormat),
+           descriptor.pointee.flags & UInt64(AV_PIX_FMT_FLAG_PAL | AV_PIX_FMT_FLAG_BITSTREAM) != 0 {
+            return try converted(frame, to: descriptor.pointee.nb_components == 1 && descriptor.pointee.flags & UInt64(AV_PIX_FMT_FLAG_PAL) == 0
+                ? .gray8 : .bgra8)
+        }
         guard let pixelFormat = PixelFormat(ffmpeg: ffmpegFormat) else {
             throw VideoCodecError.unsupportedPixelFormat(name(of: ffmpegFormat))
         }
@@ -291,6 +323,36 @@ public final class VideoDecoder {
             planesNoCopy: planes,
             release: release
         )
+    }
+
+    /// A frame in memory, converted to `format`, for one whose own
+    /// `PixelFormat` can't describe.
+    private func converted(_ frame: UnsafeMutablePointer<AVFrame>, to format: PixelFormat) throws -> PixelBuffer {
+        let ffmpegFormat = AVPixelFormat(rawValue: frame.pointee.format)
+        let color = ColorInfo(frame: frame)
+        let output = PixelBuffer(
+            width: Int(frame.pointee.width), height: Int(frame.pointee.height), format: format,
+            color: ColorInfo(primaries: color.primaries, transferFunction: color.transferFunction, matrix: .identity, range: .full)
+        )
+        let kind = (width: frame.pointee.width, height: frame.pointee.height, format: frame.pointee.format)
+        if converter == nil || converted != kind {
+            converter = cffmpeg_sws_context(
+                converter, kind.width, kind.height, ffmpegFormat, 1, kind.width, kind.height, format.ffmpegFormat ?? AV_PIX_FMT_NONE, 1
+            )
+            converted = kind
+        }
+        guard let converter else { throw VideoCodecError.unsupportedPixelFormat(name(of: ffmpegFormat)) }
+        let rows = output.withMutablePlane(0) { bytes in
+            // libswscale reads four of each.
+            var planes: [UnsafeMutablePointer<UInt8>?] = [bytes.baseAddress?.assumingMemoryBound(to: UInt8.self), nil, nil, nil]
+            var strides: [Int32] = [Int32(output.planes[0].bytesPerRow), 0, 0, 0]
+            let data = frame.pointee.data, linesize = frame.pointee.linesize
+            let sources: [UnsafePointer<UInt8>?] = [data.0, data.1, data.2, data.3].map { UnsafePointer($0) }
+            let sourceStrides = [linesize.0, linesize.1, linesize.2, linesize.3]
+            return cffmpeg_sws_scale(converter, sources, sourceStrides, 0, frame.pointee.height, &planes, &strides)
+        }
+        guard rows > 0 else { throw VideoCodecError.ffmpeg(rows) }
+        return output
     }
 
     /// A hardware frame as the dma-bufs it's in. The mapping holds the
