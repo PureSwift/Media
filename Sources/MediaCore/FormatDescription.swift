@@ -46,13 +46,26 @@ public struct VideoFormat: Hashable, Sendable {
     /// when the stream carries its own.
     public var configuration: [UInt8]
 
+    /// How many bits a pixel is coded in, where the codec has several and
+    /// the file says which, as for Animation and uncompressed video, in
+    /// QuickTime's way: 24 for RGB, 32 with alpha, 16 for 5 bits a
+    /// component, 8 or fewer for a palette's, and 33 to 40 for as many
+    /// less 32 of gray. Nil for a codec that says itself.
+    public var bitsPerPixel: Int?
+
+    /// The colors pixels are numbers of, where the file has them, each
+    /// `0xAARRGGBB`; empty where it doesn't, or the codec has its own.
+    public var palette: [UInt32]
+
     public init(
         codec: CodecType,
         width: Int,
         height: Int,
         pixelAspectRatio: (horizontal: Int, vertical: Int) = (1, 1),
         color: ColorInfo = ColorInfo(),
-        configuration: [UInt8] = []
+        configuration: [UInt8] = [],
+        bitsPerPixel: Int? = nil,
+        palette: [UInt32] = []
     ) {
         self.codec = codec
         self.width = width
@@ -60,6 +73,8 @@ public struct VideoFormat: Hashable, Sendable {
         self.pixelAspectRatio = pixelAspectRatio
         self.color = color
         self.configuration = configuration
+        self.bitsPerPixel = bitsPerPixel
+        self.palette = palette
     }
 
     /// The size the picture shows at, in square pixels: its width scaled by
@@ -73,6 +88,7 @@ public struct VideoFormat: Hashable, Sendable {
     public static func == (lhs: VideoFormat, rhs: VideoFormat) -> Bool {
         lhs.codec == rhs.codec && lhs.width == rhs.width && lhs.height == rhs.height
             && lhs.pixelAspectRatio == rhs.pixelAspectRatio && lhs.color == rhs.color && lhs.configuration == rhs.configuration
+            && lhs.bitsPerPixel == rhs.bitsPerPixel && lhs.palette == rhs.palette
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -83,6 +99,8 @@ public struct VideoFormat: Hashable, Sendable {
         hasher.combine(pixelAspectRatio.vertical)
         hasher.combine(color)
         hasher.combine(configuration)
+        hasher.combine(bitsPerPixel)
+        hasher.combine(palette)
     }
 }
 
@@ -111,13 +129,23 @@ public struct AudioFormat: Hashable, Sendable {
     /// codec needs none.
     public var magicCookie: [UInt8]
 
+    /// Bytes in each packet, of every channel, for a codec whose packets
+    /// are a size the file says, as IMA 4:1's and MACE's; 0 for any other.
+    public var bytesPerPacket: Int
+
+    /// How many bits a sample is coded in, for a codec with several, as a
+    /// WAV file's ADPCM; 0 for any other.
+    public var bitsPerCodedSample: Int
+
     public init(
         codec: CodecType,
         sampleRate: Double,
         channelLayout: ChannelLayout,
         pcm: PCMLayout? = nil,
         framesPerPacket: Int = 0,
-        magicCookie: [UInt8] = []
+        magicCookie: [UInt8] = [],
+        bytesPerPacket: Int = 0,
+        bitsPerCodedSample: Int = 0
     ) {
         self.codec = codec
         self.sampleRate = sampleRate
@@ -125,6 +153,8 @@ public struct AudioFormat: Hashable, Sendable {
         self.pcm = pcm
         self.framesPerPacket = framesPerPacket
         self.magicCookie = magicCookie
+        self.bytesPerPacket = bytesPerPacket
+        self.bitsPerCodedSample = bitsPerCodedSample
     }
 
     /// Linear PCM in `layout`, a frame to a packet.
