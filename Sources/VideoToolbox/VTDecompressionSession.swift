@@ -478,7 +478,8 @@ extension VTDecompressionSession: VTPropertySession {
 
 /// A session that decodes samples described by `videoFormatDescription`,
 /// to `outputCallback`, or, without one, to each decode's handler:
-/// `kVTCouldNotFindVideoDecoderErr` for a codec libavcodec can't decode.
+/// `kVTCouldNotFindVideoDecoderErr` for a codec libavcodec can't decode,
+/// and, as Apple's, for uncompressed video.
 @discardableResult
 public func VTDecompressionSessionCreate(
     allocator: CFAllocator?,
@@ -498,7 +499,7 @@ public func VTDecompressionSessionCreate(
         configuration: configuration(of: videoFormatDescription)
     )
     // A decoder for the codec, or none.
-    guard (try? VideoDecoder(format: videoFormat)) != nil else { return kVTCouldNotFindVideoDecoderErr }
+    guard !videoFormat.codec.isUncompressedVideo, (try? VideoDecoder(format: videoFormat)) != nil else { return kVTCouldNotFindVideoDecoderErr }
     decompressionSessionOut.pointee = VTDecompressionSession(
         formatDescription: videoFormatDescription,
         videoFormat: videoFormat,
