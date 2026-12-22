@@ -8,8 +8,12 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/dict.h>
 #include <libavutil/error.h>
 #include <libavutil/mathematics.h>
+#include <libavutil/mem.h>
+#include <libavutil/parseutils.h>
+#include <string.h>
 
 static inline int cffmpeg_format_error_again(void) { return AVERROR(EAGAIN); }
 
@@ -41,5 +45,57 @@ static inline int cffmpeg_format_wants_global_header(const AVOutputFormat *forma
 
 /// AVIO_FLAG_WRITE.
 static inline int cffmpeg_format_write_flag(void) { return AVIO_FLAG_WRITE; }
+
+static inline int cffmpeg_format_error_io(void) { return AVERROR(EIO); }
+
+static inline int cffmpeg_format_error_no_memory(void) { return AVERROR(ENOMEM); }
+
+/// Whether a seek asks for the size instead, which AVSEEK_SIZE does.
+static inline int cffmpeg_format_seek_wants_size(int whence) { return (whence & AVSEEK_SIZE) != 0; }
+
+/// SEEK_SET, SEEK_CUR or SEEK_END, without libavformat's own flags.
+static inline int cffmpeg_format_seek_whence(int whence) { return whence & ~(AVSEEK_SIZE | AVSEEK_FORCE); }
+
+/// Whether the file's bytes can be read from anywhere in it.
+static inline int cffmpeg_format_is_seekable(const AVIOContext *io) { return (io->seekable & AVIO_SEEKABLE_NORMAL) != 0; }
+
+/// A track's display matrix, nine numbers, or NULL.
+static inline const int32_t *cffmpeg_format_display_matrix(const AVCodecParameters *parameters) {
+    const AVPacketSideData *data = av_packet_side_data_get(parameters->coded_side_data, parameters->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    return data && data->size >= 9 * sizeof(int32_t) ? (const int32_t *)data->data : NULL;
+}
+
+/// Gives a track a display matrix, of nine numbers.
+static inline int cffmpeg_format_set_display_matrix(AVCodecParameters *parameters, const int32_t *matrix) {
+    AVPacketSideData *data = av_packet_side_data_new(&parameters->coded_side_data, &parameters->nb_coded_side_data,
+                                                     AV_PKT_DATA_DISPLAYMATRIX, 9 * sizeof(int32_t), 0);
+    if (!data) return AVERROR(ENOMEM);
+    memcpy(data->data, matrix, 9 * sizeof(int32_t));
+    return 0;
+}
+
+/// Adds a chapter to a file to be written, before its header is.
+static inline int cffmpeg_format_add_chapter(AVFormatContext *context, int64_t start, int64_t end, AVRational time_base, const char *title) {
+    AVChapter **chapters = av_realloc_array(context->chapters, context->nb_chapters + 1, sizeof(*chapters));
+    if (!chapters) return AVERROR(ENOMEM);
+    context->chapters = chapters;
+    AVChapter *chapter = av_mallocz(sizeof(*chapter));
+    if (!chapter) return AVERROR(ENOMEM);
+    chapter->id = context->nb_chapters + 1;
+    chapter->time_base = time_base;
+    chapter->start = start;
+    chapter->end = end;
+    chapters[context->nb_chapters++] = chapter;
+    return av_dict_set(&chapter->metadata, "title", title, 0);
+}
+
+/// Takes the chapters out of a file to be written.
+static inline void cffmpeg_format_remove_chapters(AVFormatContext *context) {
+    while (context->nb_chapters > 0) {
+        AVChapter *chapter = context->chapters[--context->nb_chapters];
+        av_dict_free(&chapter->metadata);
+        av_free(chapter);
+    }
+}
 
 #endif
