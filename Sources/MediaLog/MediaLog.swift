@@ -63,7 +63,10 @@ public enum MediaLog {
             cffmpeg_log_reset_callback()
             return
         }
-        av_log_set_callback { MediaLog.log($0, $1, $2, $3) }
+        cffmpeg_log_install { level, part in
+            guard let part else { return }
+            MediaLog.receive(level, String(cString: part))
+        }
     }
 
     private struct State {
@@ -72,23 +75,17 @@ public enum MediaLog {
 
         /// A line not ended yet: FFmpeg may say one in parts.
         var line = ""
-
-        /// Whether the next part starts a line, for libavutil, which puts
-        /// where it's from before one.
-        var startsLine: Int32 = 1
     }
 
     private static let state = Mutex(State())
 
-    private static func log(_ source: UnsafeMutableRawPointer?, _ level: Int32, _ format: UnsafePointer<CChar>?, _ arguments: CVaListPointer?) {
-        // A color may be in the higher bits.
-        let level = level < 0 ? level : level & 0xFF
-        guard level <= av_log_get_level(), let format, let arguments else { return }
+    /// A part of what FFmpeg says, in text, with libavutil's prefix at the
+    /// start of each of its lines. The C side takes turns among FFmpeg's
+    /// threads, as this once did with the lock.
+    private static func receive(_ level: Int32, _ part: String) {
         state.withLock { state in
             guard let handler = state.handler else { return }
-            var buffer = [CChar](repeating: 0, count: 4096)
-            guard av_log_format_line2(source, level, format, arguments, &buffer, Int32(buffer.count), &state.startsLine) >= 0 else { return }
-            state.line += buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+            state.line += part
             guard state.line.hasSuffix("\n") || state.line.utf8.count > 1 << 16 else { return }
             while state.line.hasSuffix("\n") { state.line.removeLast() }
             if !state.line.isEmpty { handler(Level(rawValue: level), state.line) }
