@@ -5,6 +5,8 @@
 #define CFFMPEG_SHIM_H
 
 #include <errno.h>
+#include <pthread.h>
+#include <stdarg.h>
 #include <libavcodec/avcodec.h>
 #include <libavcodec/defs.h>
 #include <libavcodec/packet.h>
@@ -172,5 +174,40 @@ static inline uint64_t cffmpeg_drm_modifier(const AVDRMFrameDescriptor *descript
 /// Sends FFmpeg's log where libavutil does unless told otherwise: the
 /// standard error.
 static inline void cffmpeg_log_reset_callback(void) { av_log_set_callback(av_log_default_callback); }
+
+/// Takes what FFmpeg logs, each part as text, with its level. It is a
+/// function of C types alone: Swift's compiler cannot make a closure into
+/// the callback FFmpeg takes, whose last argument is a va_list, on a target
+/// where that is a structure (armv7), and stops with a signal 11.
+typedef void (*cffmpeg_log_sink)(int level, const char *part);
+
+static pthread_mutex_t cffmpeg_log_lock = PTHREAD_MUTEX_INITIALIZER;
+static cffmpeg_log_sink cffmpeg_log_receiver = NULL;
+
+/// FFmpeg's callback: puts a message in text, with libavutil's prefix at the
+/// start of each line, and gives it to the sink. FFmpeg does not take turns
+/// among its threads here, so this does.
+static inline void cffmpeg_log_forward(void *source, int level, const char *format, va_list arguments) {
+    static int starts_line = 1;
+    if (format == NULL) return;
+    // A color may be in the higher bits.
+    if (level >= 0) level &= 0xFF;
+    if (level > av_log_get_level()) return;
+    char buffer[4096];
+    pthread_mutex_lock(&cffmpeg_log_lock);
+    if (cffmpeg_log_receiver != NULL
+        && av_log_format_line2(source, level, format, arguments, buffer, (int)sizeof(buffer), &starts_line) >= 0) {
+        cffmpeg_log_receiver(level, buffer);
+    }
+    pthread_mutex_unlock(&cffmpeg_log_lock);
+}
+
+/// Sends FFmpeg's log to the sink, in place of the standard error.
+static inline void cffmpeg_log_install(cffmpeg_log_sink sink) {
+    pthread_mutex_lock(&cffmpeg_log_lock);
+    cffmpeg_log_receiver = sink;
+    pthread_mutex_unlock(&cffmpeg_log_lock);
+    av_log_set_callback(cffmpeg_log_forward);
+}
 
 #endif
