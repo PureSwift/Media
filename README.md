@@ -7,6 +7,7 @@ any platform Swift does.
 | --- | --- |
 | `MIDI` | Swift MIDI 1 messages, clients, ports and virtual endpoints. |
 | `MediaCore` | Media time and time ranges, timelines edited from pieces of files, media and codec types, color, format descriptions, and sample buffers: the values the other targets pass around. No dependencies. |
+| `MovieFile` | The structure of QuickTime movie files: atoms, tracks, edit lists, sample descriptions and sample tables, read, changed and written. No FFmpeg. |
 | `PixelBuffers` | Pictures in memory or in GPU buffers shared as dma-bufs, in packed and planar formats (BGRA, RGBA, NV12, I420, P010, gray, and the rest of FFmpeg's in memory), with their color, and pools that reuse them. |
 | `VideoCodec` | Decoding coded video (H.264, HEVC, AV1, VP8, VP9, MPEG-4, MPEG-2, MPEG-1, H.261, H.263, VC-1, Theora, JPEG, ProRes, DV, the older ones of QuickTime files such as Cinepak, Sorenson Video and Animation, uncompressed, and PNG, TIFF, BMP and GIF) to pixel buffers, and encoding pixel buffers, on FFmpeg's libavcodec; converting pictures between formats and sizes, on libswscale. |
 | `AudioCodec` | Decoding coded audio (AAC, Opus, MP3, MP2, FLAC, Vorbis, AC-3, E-AC-3, ALAC, AMR, IMA 4:1, µ-law, A-law, MACE, QDesign Music, PureVoice) to linear PCM in any layout, rate and channels, encoding PCM, and playing PCM faster or slower, at the same pitch or not, on libavcodec, libswresample and libavfilter. |
@@ -93,6 +94,30 @@ timeline.insertEmpty(at: .zero, duration: pause)
 A segment's range and rate say where in the file each of its times is
 (`sourceTime(at:)`), and `timeline[track: id]` edits a track on its own. The
 file is a `MediaSource`: a URL, bytes in memory, or any `ByteSource`.
+
+## MovieFile
+
+`MovieDescription` is a QuickTime movie's header, or an MP4 file's that
+isn't fragmented: its tracks, with their edits and sample tables, and its
+user data. It doesn't decode what's in them; `MediaFiles` and the codecs do.
+
+```swift
+import MovieFile
+
+let file = try Data(contentsOf: url, options: .mappedIfSafe)
+var movie = try MovieDescription(bytes: file)
+let samples = movie.tracks[0].media.samples
+let (offset, size, _) = try samples.location(ofSample: 1)!
+
+movie.tracks.removeLast()
+movie.userData = [Atom(.movieText("nam"), texts: [MovieText(bytes: Data("Title".utf8))])]
+try Data(movie.flattened(from: file)).write(to: output)   // its header first
+```
+
+Every length is checked, so a damaged file throws a `MovieFileError`. Atoms
+it has no type for are kept, and written back. It doesn't read compressed
+movie headers (`cmov`), and doesn't flatten fragmented or encrypted movies,
+or those whose samples are in other files.
 
 ## PixelBuffers
 
