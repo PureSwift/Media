@@ -7,6 +7,9 @@ import PackageDescription
 /// - `MediaCore`: media time and time ranges, media and codec types, format
 ///   descriptions, and sample buffers: the values every other target passes
 ///   around. No dependencies.
+/// - `MovieFile`: the structure of QuickTime movie files: atoms, tracks,
+///   edits and sample tables, read, changed and written, without decoding
+///   what's in them. Depends on `MediaCore` only.
 /// - `PixelBuffers`: images in memory or in shared GPU buffers, in packed
 ///   and planar pixel formats, with their color, and pools that reuse them.
 ///   Depends on `MediaCore` only.
@@ -40,6 +43,7 @@ let package = Package(
     products: [
         .library(name: "MIDI", targets: ["MIDI"]),
         .library(name: "MediaCore", targets: ["MediaCore"]),
+        .library(name: "MovieFile", targets: ["MovieFile"]),
         .library(name: "PixelBuffers", targets: ["PixelBuffers"]),
         .library(name: "MediaLog", targets: ["MediaLog"]),
         .library(name: "VideoCodec", targets: ["VideoCodec"]),
@@ -55,6 +59,7 @@ let package = Package(
         .target(name: "MIDI"),
         .testTarget(name: "MIDITests", dependencies: ["MIDI"]),
         .target(name: "MediaCore"),
+        .target(name: "MovieFile", dependencies: ["MediaCore"]),
         .target(name: "PixelBuffers", dependencies: ["MediaCore"]),
         // FFmpeg's libavcodec and libavutil, from the system.
         .systemLibrary(
@@ -94,6 +99,7 @@ let package = Package(
         // SDL3's C API, from PureSwift/SDL's `CSDL3`, which `SDL3Swift` brings.
         .target(name: "MediaSDL", dependencies: ["MediaCore", "MediaPlayback", .product(name: "SDL3Swift", package: "SDL")]),
         .testTarget(name: "MediaCoreTests", dependencies: ["MediaCore"]),
+        .testTarget(name: "MovieFileTests", dependencies: ["MovieFile", "MediaFiles", "VideoCodec", "PixelBuffers"]),
         .testTarget(name: "PixelBuffersTests", dependencies: ["PixelBuffers"]),
         .testTarget(name: "MediaLogTests", dependencies: ["MediaLog", "VideoCodec"]),
         .testTarget(name: "VideoCodecTests", dependencies: ["VideoCodec"]),
