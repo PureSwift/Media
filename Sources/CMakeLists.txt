@@ -2,6 +2,9 @@ media_add_library(MIDI)
 
 media_add_library(MediaCore)
 
+media_add_library(MovieFile)
+target_link_libraries(MovieFile PUBLIC MediaCore)
+
 media_add_library(PixelBuffers)
 target_link_libraries(PixelBuffers PUBLIC MediaCore)
 
