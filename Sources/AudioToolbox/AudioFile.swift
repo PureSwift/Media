@@ -63,6 +63,16 @@ final class AudioFile {
             found = mpeg4
         }
         if case (let type, var layout)? = found {
+            if type == kAudioFileAIFFType || type == kAudioFileAIFCType {
+                if !layout.isConstantBitRate {
+                    storage.close()
+                    return (kAudioFileUnsupportedDataFormatError, nil)
+                }
+                if writable, !AIFFFile.isWritable(layout.format) {
+                    storage.close()
+                    return (kAudioFilePermissionsError, nil)
+                }
+            }
             if writable {
                 // They're written again before the audio.
                 for index in layout.chunks.indices {
