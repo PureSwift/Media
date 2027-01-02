@@ -307,8 +307,11 @@ import Testing
         await wait(0.2)
         let told = times.value
         #expect(told.count >= 8 && told.count <= 20, "\(told)")
-        // In order, to the millisecond.
-        #expect(!zip(told, told.dropFirst()).contains { $1 < $0 - 0.001 }, "\(told)")
+        // In order, to the millisecond, up to the end: Apple's may tell of
+        // a time just past it, and then of the end itself.
+        let within = told.map { min($0, 1) }
+        #expect(!zip(within, within.dropFirst()).contains { $1 < $0 - 0.001 }, "\(told)")
+        #expect(told.allSatisfy { $0 < 1.05 }, "\(told)")
         #expect(told.first.map { $0 < 0.15 } ?? false, "\(told)")
         #expect(told.last.map { $0 > 0.9 } ?? false, "\(told)")
 
