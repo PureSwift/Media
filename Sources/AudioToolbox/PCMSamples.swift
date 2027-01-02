@@ -10,7 +10,9 @@ struct PCMFormat: Equatable {
     /// Bytes each sample takes.
     var bytesPerSample: Int
 
-    /// Bits of it that are the sample's.
+    /// Bits of it that are the sample's, the lowest. Of one aligned high,
+    /// every bit is, as Apple's keeps those below the bits it's said to
+    /// have.
     var bits: Int
 
     var isFloat: Bool
@@ -18,10 +20,6 @@ struct PCMFormat: Equatable {
     var isSigned: Bool
 
     var isBigEndian: Bool
-
-    /// Whether the sample's bits are at the top of its bytes, when there
-    /// are fewer bits than bytes hold.
-    var isAlignedHigh: Bool
 
     var isInterleaved: Bool
 
@@ -43,11 +41,10 @@ struct PCMFormat: Equatable {
         guard !isFloat || (bits == 32 && bytesPerSample == 4) || (bits == 64 && bytesPerSample == 8) else { return nil }
         self.channels = channels
         self.bytesPerSample = bytesPerSample
-        self.bits = bits
+        self.bits = flags & kAudioFormatFlagIsAlignedHigh != 0 ? bytesPerSample * 8 : bits
         self.isFloat = isFloat
         self.isSigned = flags & kAudioFormatFlagIsSignedInteger != 0
         self.isBigEndian = flags & kAudioFormatFlagIsBigEndian != 0
-        self.isAlignedHigh = flags & kAudioFormatFlagIsAlignedHigh != 0
         self.isInterleaved = interleaved
     }
 
@@ -103,8 +100,6 @@ struct PCMFormat: Equatable {
             let byte = pointer.load(fromByteOffset: isBigEndian ? index : bytesPerSample - 1 - index, as: UInt8.self)
             value = value << 8 | UInt64(byte)
         }
-        let width = bytesPerSample * 8
-        if isAlignedHigh { value >>= UInt64(width - bits) }
         value &= bits == 64 ? .max : (1 << UInt64(bits)) - 1
         let half = Double(UInt64(1) << UInt64(bits - 1))
         if isSigned {
@@ -156,7 +151,6 @@ struct PCMFormat: Equatable {
         let clipped = Swift.min(Swift.max(scaled, -half), half - 1)
         var value = UInt64(bitPattern: Int64(isSigned ? clipped : clipped + half))
         value &= bits == 64 ? .max : (1 << UInt64(bits)) - 1
-        if isAlignedHigh { value <<= UInt64(bytesPerSample * 8 - bits) }
         for index in 0..<bytesPerSample {
             let byte = UInt8(truncatingIfNeeded: value >> UInt64(8 * (bytesPerSample - 1 - index)))
             pointer.storeBytes(of: byte, toByteOffset: isBigEndian ? index : bytesPerSample - 1 - index, as: UInt8.self)

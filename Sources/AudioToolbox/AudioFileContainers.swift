@@ -35,6 +35,19 @@ struct AudioFileLayout {
     /// The container's other chunks, in turn.
     var chunks: [AudioFileChunk] = []
 
+    /// How an AIFC that was read says what it holds, to be written again
+    /// the same: its bits a sample, and its compression's type and name.
+    struct AIFCCommon {
+        var bits: UInt16
+        var compression: [UInt8]
+    }
+
+    var aifcCommon: AIFCCommon?
+
+    /// Whether the file has no chunk of sound, an AIFF's: there's nowhere
+    /// to write any, and what it does have may be sound that wasn't found.
+    var hasNoSound = false
+
     var isConstantBitRate: Bool { format.mBytesPerPacket > 0 }
 
     var packetCount: Int64 {
@@ -441,6 +454,42 @@ enum AIFFFile {
         return format.isSignedInteger
     }
 
+    /// What an AIFC of `compression` holds, or an AIFF, which has none, in
+    /// its common chunk's channels, bits and rate: as Apple's, but for
+    /// 'sowt' of other than 16 bits, which Apple's takes for 16. One of a
+    /// kind it doesn't know has packets of no size.
+    private static func format(_ compression: UInt32, rate: Double, channels: UInt32, bits: UInt32) -> AudioStreamBasicDescription {
+        func linear(_ bits: UInt32, float: Bool = false, signed: Bool = true, bigEndian: Bool = true) -> AudioStreamBasicDescription {
+            .linearPCM(rate: rate, channels: channels, bits: bits, float: float, signed: signed, bigEndian: bigEndian)
+        }
+        func coded(bytes: UInt32, frames: UInt32, bits: UInt32) -> AudioStreamBasicDescription {
+            AudioStreamBasicDescription(
+                mSampleRate: rate, mFormatID: compression, mFormatFlags: 0, mBytesPerPacket: bytes * channels, mFramesPerPacket: frames,
+                mBytesPerFrame: frames == 1 ? bytes * channels : 0, mChannelsPerFrame: channels, mBitsPerChannel: bits, mReserved: 0
+            )
+        }
+        switch compression {
+        case fourCharacterCode("NONE"), fourCharacterCode("twos"): return linear(bits)
+        case fourCharacterCode("sowt"): return linear(bits, bigEndian: false)
+        case fourCharacterCode("raw "): return linear(bits, signed: bits > 8)
+        case fourCharacterCode("in24"): return linear(24)
+        case fourCharacterCode("in32"): return linear(32)
+        case fourCharacterCode("23ni"): return linear(32, bigEndian: false)
+        case fourCharacterCode("fl32"), fourCharacterCode("FL32"): return linear(32, float: true)
+        case fourCharacterCode("fl64"), fourCharacterCode("FL64"): return linear(64, float: true)
+        case kAudioFormatALaw, kAudioFormatULaw: return coded(bytes: 1, frames: 1, bits: 8)
+        case kAudioFormatAppleIMA4: return coded(bytes: 34, frames: 64, bits: 0)
+        default: return coded(bytes: 0, frames: 0, bits: 0)
+        }
+    }
+
+    /// Whether it can be written in place, as Apple's: not if its samples
+    /// are little-endian.
+    static func isWritable(_ format: AudioStreamBasicDescription) -> Bool {
+        !format.isLinearPCM || format.isBigEndian || format.mBitsPerChannel <= 8
+    }
+
+    /// The file's layout, its chunks in any order.
     static func read(_ storage: AudioFileStorage) -> (AudioFileTypeID, AudioFileLayout)? {
         let header = storage.read(at: 0, count: 12)
         guard header.count == 12, header.big(UInt32.self, at: 0) == fourCharacterCode("FORM"),
@@ -448,57 +497,64 @@ enum AIFFFile {
         let size = storage.size
         var offset: Int64 = 12
         var format: AudioStreamBasicDescription?
-        var frames: Int64 = 0
-        var found: AudioFileLayout?
+        var common: AudioFileLayout.AIFCCommon?
+        var sound: (start: Int64, count: Int64)?
         var chunks: [AudioFileChunk] = []
         while offset + 8 <= size {
             let chunk = storage.read(at: offset, count: 8)
             guard let type = chunk.big(UInt32.self, at: 0), let length = chunk.big(UInt32.self, at: 4) else { break }
             switch type {
             case fourCharacterCode("COMM"):
-                let comm = storage.read(at: offset + 8, count: Int(min(length, 64)))
-                guard let channels = comm.big(UInt16.self, at: 0), let count = comm.big(UInt32.self, at: 2),
-                      let bits = comm.big(UInt16.self, at: 6), comm.count >= 18, channels > 0 else { return nil }
-                frames = Int64(count)
-                let rate = extended(Array(comm[8..<18]))
+                // With the longest name there is, and the compression type
+                // even if the chunk's said to end before it, as some are:
+                // Apple's reads it all the same.
+                let comm = storage.read(at: offset + 8, count: Int(min(max(length, 22), 278)))
+                guard let channels = comm.big(UInt16.self, at: 0), let bits = comm.big(UInt16.self, at: 6), comm.count >= 18,
+                      channels > 0 else { return nil }
                 let compression = kind == kAudioFileAIFCType ? comm.big(UInt32.self, at: 18) ?? 0 : fourCharacterCode("NONE")
-                switch compression {
-                case fourCharacterCode("NONE"), fourCharacterCode("twos"):
-                    format = .linearPCM(rate: rate, channels: UInt32(channels), bits: UInt32(bits), bigEndian: true)
-                case fourCharacterCode("sowt"):
-                    format = .linearPCM(rate: rate, channels: UInt32(channels), bits: UInt32(bits))
-                case fourCharacterCode("fl32"), fourCharacterCode("FL32"):
-                    format = .linearPCM(rate: rate, channels: UInt32(channels), bits: 32, float: true, bigEndian: true)
-                case fourCharacterCode("fl64"), fourCharacterCode("FL64"):
-                    format = .linearPCM(rate: rate, channels: UInt32(channels), bits: 64, float: true, bigEndian: true)
-                default:
-                    return nil
+                format = Self.format(compression, rate: extended(Array(comm[8..<18])), channels: UInt32(channels), bits: UInt32(bits))
+                if kind == kAudioFileAIFCType {
+                    // Without a name, it's written with an empty one.
+                    common = AudioFileLayout.AIFCCommon(bits: bits, compression: Array(comm[18...]) + (length < 22 ? [0, 0] : []))
                 }
             case fourCharacterCode("FLLR"), fourCharacterCode("FVER"):
                 break
-            case fourCharacterCode("SSND") where found == nil:
-                guard var layout = format.map({ AudioFileLayout(format: $0) }) else { return nil }
-                let start = storage.read(at: offset + 8, count: 4).big(UInt32.self, at: 0) ?? 0
-                layout.dataOffset = offset + 16 + Int64(start)
-                layout.byteCount = min(frames * Int64(layout.format.mBytesPerFrame), size - layout.dataOffset)
-                found = layout
+            case fourCharacterCode("SSND") where sound == nil:
+                let start = Int64(storage.read(at: offset + 8, count: 4).big(UInt32.self, at: 0) ?? 0)
+                sound = (offset + 16 + start, Int64(length) - 8 - start)
             default:
                 if let chunk = AudioFileChunk(id: type, offset: offset + 8, size: Int64(length), fileSize: size) { chunks.append(chunk) }
             }
             offset += 8 + Int64(length) + Int64(length & 1)
         }
-        found?.chunks = chunks
-        return found.map { (kind, $0) }
+        guard let format else { return nil }
+        var layout = AudioFileLayout(format: format)
+        layout.chunks = chunks
+        layout.aifcCommon = common
+        // One of no sound needn't have a chunk for it.
+        guard let sound else {
+            layout.hasNoSound = true
+            return (kind, layout)
+        }
+        layout.dataOffset = sound.start
+        // As the sound's chunk says: the common chunk's count of frames may
+        // be wrong, and Apple's doesn't go by it.
+        let count = max(0, min(sound.count, size - sound.start))
+        layout.byteCount = format.mBytesPerPacket > 0 ? count / Int64(format.mBytesPerPacket) * Int64(format.mBytesPerPacket) : count
+        return (kind, layout)
     }
 
     static func header(_ layout: AudioFileLayout, compressed: Bool, aligned: Bool) -> [UInt8] {
         let format = layout.format
         var comm = ByteWriter()
         comm.big(UInt16(format.mChannelsPerFrame))
-        comm.big(UInt32(clamping: layout.byteCount / Int64(max(1, format.mBytesPerFrame))))
-        comm.big(UInt16(format.mBitsPerChannel))
+        comm.big(UInt32(clamping: layout.byteCount / Int64(max(1, format.mBytesPerPacket))))
+        comm.big(layout.aifcCommon?.bits ?? UInt16(format.mBitsPerChannel))
         comm.append(extended(format.mSampleRate))
-        if compressed {
+        if compressed, let common = layout.aifcCommon {
+            comm.append(common.compression)
+            comm.zeros(common.compression.count & 1)
+        } else if compressed {
             let (code, name): (UInt32, String) = !format.isFloat ? (fourCharacterCode("NONE"), "not compressed")
                 : format.mBitsPerChannel == 64 ? (fourCharacterCode("fl64"), "64-bit floating point") : (fourCharacterCode("fl32"), "32-bit floating point")
             comm.code(code)

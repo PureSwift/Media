@@ -175,6 +175,19 @@ final class AudioConverter {
         case kAudioFormatAppleLossless: .alac
         case kAudioFormatAC3: .ac3
         case kAudioFormatEnhancedAC3: .eac3
+        case kAudioFormatALaw: .aLaw
+        case kAudioFormatULaw: .uLaw
+        case kAudioFormatAppleIMA4: .ima4
+        default: nil
+        }
+    }
+
+    /// The size of the input's packets, for a codec that has them all of
+    /// one, and so without descriptions.
+    private var inputPacketSize: Int? {
+        switch inputCodec {
+        case .aLaw, .uLaw: Int(input.mChannelsPerFrame)
+        case .ima4: 34 * Int(input.mChannelsPerFrame)
         default: nil
         }
     }
@@ -187,6 +200,8 @@ final class AudioConverter {
         case .ac3, .eac3: 1536
         case .alac: 4096
         case .opus: 960
+        case .aLaw, .uLaw: 1
+        case .ima4: 64
         default: 0
         }
     }
@@ -362,6 +377,10 @@ final class AudioConverter {
                         guard start >= 0, start + length <= size else { return (kAudio_ParamError, 0) }
                         ranges.append(start..<(start + length))
                     }
+                } else if let length = inputPacketSize {
+                    let whole = min(given, size / length) * length
+                    // A-law and μ-law are decoded however many at a time.
+                    ranges = inputCodec == .ima4 ? stride(from: 0, to: whole, by: length).map { $0..<($0 + length) } : [0..<whole]
                 } else if given == 1 {
                     ranges = [0..<size]
                 } else {
@@ -392,7 +411,8 @@ final class AudioConverter {
             let channels = outputPCM.channels
             while (pcm.count - pcmRead) / channels < room {
                 let needed = room - (pcm.count - pcmRead) / channels
-                let ask = isDecoder ? 1 : changesRate ? Int((Double(needed) * inputRate / outputRate).rounded(.up)) : needed
+                let frames = changesRate ? Int((Double(needed) * inputRate / outputRate).rounded(.up)) : needed
+                let ask = !isDecoder ? frames : inputPacketSize == nil ? 1 : frames / max(1, Int(input.mFramesPerPacket))
                 let (pulled, given) = pull(max(1, ask), proc, userData)
                 if pulled != noErr {
                     status = pulled

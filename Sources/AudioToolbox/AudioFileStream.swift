@@ -183,7 +183,7 @@ final class AudioFileStream {
         guard let layout = WAVEFile.read(AudioFileStorage(memory: Array(header[..<start]))) else {
             return fail(kAudioFileStreamError_UnsupportedDataFormat)
         }
-        return foundLinearPCM(layout.format, byteCount: Int64(chunk.size), start: start, hasPacketCount: true)
+        return foundConstant(layout.format, byteCount: Int64(chunk.size), start: start, hasPacketCount: true)
     }
 
     private func parseAIFF() -> Int? {
@@ -193,13 +193,14 @@ final class AudioFileStream {
         let start = chunk.offset + 16 + Int(blockOffset)
         guard header.count >= start else { return nil }
         guard let (_, layout) = AIFFFile.read(AudioFileStorage(memory: Array(header[..<start]))) else {
-            return fail(kAudioFileStreamError_UnsupportedDataFormat)
+            // Its format's after its audio, or missing.
+            return fail(kAudioFileStreamError_NotOptimized)
         }
-        return foundLinearPCM(layout.format, byteCount: max(0, Int64(chunk.size) - 8 - Int64(blockOffset)), start: start, hasPacketCount: true)
+        return foundConstant(layout.format, byteCount: max(0, Int64(chunk.size) - 8 - Int64(blockOffset)), start: start, hasPacketCount: true)
     }
 
-    /// Tells of a file of linear PCM: its packets are all of one size.
-    private func foundLinearPCM(_ format: AudioStreamBasicDescription, byteCount: Int64, start: Int, hasPacketCount: Bool) -> Int? {
+    /// Tells of a file whose packets are all of one size, as linear PCM's.
+    private func foundConstant(_ format: AudioStreamBasicDescription, byteCount: Int64, start: Int, hasPacketCount: Bool) -> Int? {
         guard format.mBytesPerPacket > 0 else { return fail(kAudioFileStreamError_UnsupportedDataFormat) }
         packets = .constant(format.mBytesPerPacket)
         self.format = format
@@ -243,7 +244,7 @@ final class AudioFileStream {
     private func foundCAF(_ layout: AudioFileLayout, channelLayout chunk: [UInt8], hasTable: Bool, start: Int) -> Int? {
         if layout.isConstantBitRate, layout.format.isLinearPCM, !hasTable {
             if let channels = Self.channelLayout(chunk) { channelLayout = channels }
-            return foundLinearPCM(layout.format, byteCount: layout.byteCount, start: start, hasPacketCount: false)
+            return foundConstant(layout.format, byteCount: layout.byteCount, start: start, hasPacketCount: false)
         }
         format = layout.format
         found(kAudioFileStreamProperty_DataFormat)

@@ -63,6 +63,16 @@ final class AudioFile {
             found = mpeg4
         }
         if case (let type, var layout)? = found {
+            if type == kAudioFileAIFFType || type == kAudioFileAIFCType {
+                if !layout.isConstantBitRate {
+                    storage.close()
+                    return (kAudioFileUnsupportedDataFormatError, nil)
+                }
+                if writable, !AIFFFile.isWritable(layout.format) {
+                    storage.close()
+                    return (kAudioFilePermissionsError, nil)
+                }
+            }
             if writable {
                 // They're written again before the audio.
                 for index in layout.chunks.indices {
@@ -226,6 +236,8 @@ final class AudioFile {
     /// Has the file in storage be as it is now.
     func finish() -> OSStatus {
         guard isWritable else { return kAudioFilePermissionsError }
+        // Nothing was written to it, and it's left as it was.
+        if layout.hasNoSound { return noErr }
         let status = writeHeader()
         guard status == noErr else { return status }
         let end = layout.dataOffset + layout.byteCount
@@ -303,9 +315,15 @@ final class AudioFile {
 
     // MARK: Writing
 
+    /// Why the file can't be changed, if it can't.
+    private var refusal: OSStatus? {
+        guard isWritable else { return kAudioFilePermissionsError }
+        return layout.hasNoSound ? kAudioFileNotOptimizedError : nil
+    }
+
     func writePackets(at start: Int64, count: inout UInt32, bytes: UInt32,
                       descriptions: UnsafePointer<AudioStreamPacketDescription>?, from buffer: UnsafeRawPointer) -> OSStatus {
-        guard isWritable else { return kAudioFilePermissionsError }
+        if let refusal { return refusal }
         if layout.isConstantBitRate {
             let size = Int64(layout.format.mBytesPerPacket)
             guard start >= 0, start <= layout.packetCount else { return kAudioFileInvalidPacketOffsetError }
@@ -331,7 +349,7 @@ final class AudioFile {
     }
 
     func writeBytes(at start: Int64, count: UInt32, from buffer: UnsafeRawPointer) -> OSStatus {
-        guard isWritable else { return kAudioFilePermissionsError }
+        if let refusal { return refusal }
         guard layout.isConstantBitRate else { return kAudioFileOperationNotSupportedError }
         guard start >= 0 else { return kAudioFilePositionError }
         guard storage.write(UnsafeRawBufferPointer(start: buffer, count: Int(count)), at: layout.dataOffset + start) else { return kAudioFileUnspecifiedError }
@@ -396,12 +414,12 @@ final class AudioFile {
         switch id {
         case kAudioFilePropertyMagicCookieData:
             guard hasCookie else { return kAudioFileInvalidChunkError }
-            guard isWritable else { return kAudioFilePermissionsError }
+            if let refusal { return refusal }
             layout.cookie = Array(bytes)
             return writeHeader()
         case kAudioFilePropertyPacketTableInfo:
             guard hasPacketTable else { return kAudioFileUnsupportedPropertyError }
-            guard isWritable else { return kAudioFilePermissionsError }
+            if let refusal { return refusal }
             guard bytes.count == MemoryLayout<AudioFilePacketTableInfo>.size else { return kAudioFileBadPropertySizeError }
             let table = bytes.loadUnaligned(as: AudioFilePacketTableInfo.self)
             layout.validFrames = table.mNumberValidFrames
@@ -476,7 +494,7 @@ extension AudioFile {
     /// program write over the file's own format; here it's refused.
     func set(_ id: UInt32, _ index: UInt32, _ bytes: [UInt8]) -> OSStatus {
         guard hasChunks else { return kAudioFileOperationNotSupportedError }
-        guard isWritable else { return kAudioFilePermissionsError }
+        if let refusal { return refusal }
         let places = layout.chunks.indices.filter { layout.chunks[$0].id == id }
         let chunk = AudioFileChunk(id: id, bytes: bytes)
         if index < places.count {
@@ -490,7 +508,7 @@ extension AudioFile {
 
     func remove(_ id: UInt32, _ index: UInt32) -> OSStatus {
         guard hasChunks else { return kAudioFileOperationNotSupportedError }
-        guard isWritable else { return kAudioFilePermissionsError }
+        if let refusal { return refusal }
         let places = layout.chunks.indices.filter { layout.chunks[$0].id == id }
         guard index < places.count else { return kAudioFileInvalidChunkError }
         layout.chunks.remove(at: places[Int(index)])
