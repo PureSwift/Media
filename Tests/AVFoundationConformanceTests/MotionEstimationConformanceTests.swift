@@ -66,10 +66,16 @@ import VideoToolbox
     }
 
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    @Test func sizes() {
-        #expect(throws: NSError(domain: NSOSStatusErrorDomain, code: -12902)) { try VTMotionEstimationSession(width: 0, height: 0) }
-        #expect(throws: NSError(domain: NSOSStatusErrorDomain, code: -12902)) { try VTMotionEstimationSession(width: 20000, height: 100) }
-        #expect(throws: Never.self) { try VTMotionEstimationSession(width: 100, height: 50) }
+    @Test func sizes() async {
+        await #expect(throws: NSError(domain: NSOSStatusErrorDomain, code: -12902)) {
+            try await Self.onceAvailable { _ = try VTMotionEstimationSession(width: 0, height: 0) }
+        }
+        await #expect(throws: NSError(domain: NSOSStatusErrorDomain, code: -12902)) {
+            try await Self.onceAvailable { _ = try VTMotionEstimationSession(width: 20000, height: 100) }
+        }
+        await #expect(throws: Never.self) {
+            try await Self.onceAvailable { _ = try VTMotionEstimationSession(width: 100, height: 50) }
+        }
     }
 }
 #endif
