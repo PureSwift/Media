@@ -159,7 +159,38 @@ import Testing
         }
     }
 
+    /// Some files' common chunk is said to end before its compression type,
+    /// which is read all the same.
+    @Test(arguments: ["NONE", "alaw"]) func itReadsACompressionTypePastItsChunk(_ type: String) throws {
+        var bytes = Self.file(type, Self.audio(200))
+        // The chunk's size. What's after is then taken for a chunk, of the
+        // type and then, for its size, the name, unless that's made zero.
+        bytes.replaceSubrange(28..<32, with: Self.big(UInt32(18)))
+        bytes.replaceSubrange(54..<58, with: [0, 0, 0, 0])
+        try with(bytes) { url in
+            let file = try #require(open(url).file)
+            defer { AudioFileClose(file) }
+            let format = property(file, kAudioFilePropertyDataFormat, AudioStreamBasicDescription())
+            #expect(format.mFormatID == (type == "NONE" ? kAudioFormatLinearPCM : kAudioFormatALaw))
+            #expect(property(file, kAudioFilePropertyAudioDataPacketCount, UInt64(0)) == (type == "NONE" ? 100 : 200))
+        }
+    }
+
     // MARK: Writing
+
+    /// One of no sound has nowhere for any, and is left as it was.
+    @Test func soundIsNotAddedToAFileOfNone() throws {
+        let bytes = Array(Self.file("NONE", frames: 0, []).dropLast(16))
+        try with(bytes) { url in
+            let file = try #require(open(url, .readWritePermission).file)
+            var sample: [UInt8] = [1, 2], packets: UInt32 = 1, count: UInt32 = 2
+            #expect(AudioFileWritePackets(file, false, 2, nil, 0, &packets, &sample) == kAudioFileNotOptimizedError)
+            #expect(AudioFileWriteBytes(file, false, 0, &count, &sample) == kAudioFileNotOptimizedError)
+            #expect(AudioFileClose(file) == noErr)
+            let after = try Data(contentsOf: url)
+            #expect(Array(after) == bytes)
+        }
+    }
 
     @Test(arguments: ["sowt", "23ni"]) func littleEndianSamplesAreNotWritten(_ type: String) throws {
         let bytes = Self.file(type, bits: type == "sowt" ? 16 : 32, Self.audio(400))
@@ -216,6 +247,12 @@ import Testing
                 all += samples.prefix(Int(frames * channels)).map { Int16(clamping: Int(($0 * 32768).rounded())) }
             }
         }
+    }
+
+    /// Samples of 12 bits are the top of 16, and the 4 below are kept.
+    @Test func itKeepsTheBitsBelowItsSamples() throws {
+        let sound: [Int16] = [0, 0x1234, 0x7FFF, -0x8000, -1, 15]
+        #expect(try decoded(Self.file(nil, bits: 12, sound.flatMap { Self.big($0) }), channels: 1) == sound)
     }
 
     /// Each byte of G.711, decoded as the standard has it.
