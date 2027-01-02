@@ -77,7 +77,13 @@ import Testing
             heard.first = UnsafeMutableAudioBufferListPointer(list)[0].mData?.load(as: Float.self)
             heard.status = AudioQueueProcessingTapGetSourceAudio(tap, frames, time, flags, outFrames, list)
         }
+        // It may not ask for the audio. Apple's nearly always refuses with
+        // this error, but has given -1 too.
+        #if os(Linux)
         #expect(heard.status == kAudioQueueErr_InvalidTapContext)
+        #else
+        #expect(heard.status != noErr)
+        #endif
         #expect(heard.first == 0.5)
         #expect(samples.count == 400 && samples.allSatisfy { $0 == 8192 })
     }
