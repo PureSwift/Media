@@ -44,6 +44,10 @@ struct AudioFileLayout {
 
     var aifcCommon: AIFCCommon?
 
+    /// Whether the file has no chunk of sound, an AIFF's: there's nowhere
+    /// to write any, and what it does have may be sound that wasn't found.
+    var hasNoSound = false
+
     var isConstantBitRate: Bool { format.mBytesPerPacket > 0 }
 
     var packetCount: Int64 {
@@ -501,13 +505,18 @@ enum AIFFFile {
             guard let type = chunk.big(UInt32.self, at: 0), let length = chunk.big(UInt32.self, at: 4) else { break }
             switch type {
             case fourCharacterCode("COMM"):
-                // With the longest name there is.
-                let comm = storage.read(at: offset + 8, count: Int(min(length, 278)))
+                // With the longest name there is, and the compression type
+                // even if the chunk's said to end before it, as some are:
+                // Apple's reads it all the same.
+                let comm = storage.read(at: offset + 8, count: Int(min(max(length, 22), 278)))
                 guard let channels = comm.big(UInt16.self, at: 0), let bits = comm.big(UInt16.self, at: 6), comm.count >= 18,
                       channels > 0 else { return nil }
                 let compression = kind == kAudioFileAIFCType ? comm.big(UInt32.self, at: 18) ?? 0 : fourCharacterCode("NONE")
                 format = Self.format(compression, rate: extended(Array(comm[8..<18])), channels: UInt32(channels), bits: UInt32(bits))
-                if kind == kAudioFileAIFCType { common = AudioFileLayout.AIFCCommon(bits: bits, compression: Array(comm[18...])) }
+                if kind == kAudioFileAIFCType {
+                    // Without a name, it's written with an empty one.
+                    common = AudioFileLayout.AIFCCommon(bits: bits, compression: Array(comm[18...]) + (length < 22 ? [0, 0] : []))
+                }
             case fourCharacterCode("FLLR"), fourCharacterCode("FVER"):
                 break
             case fourCharacterCode("SSND") where sound == nil:
@@ -523,7 +532,10 @@ enum AIFFFile {
         layout.chunks = chunks
         layout.aifcCommon = common
         // One of no sound needn't have a chunk for it.
-        guard let sound else { return (kind, layout) }
+        guard let sound else {
+            layout.hasNoSound = true
+            return (kind, layout)
+        }
         layout.dataOffset = sound.start
         // As the sound's chunk says: the common chunk's count of frames may
         // be wrong, and Apple's doesn't go by it.
